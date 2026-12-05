@@ -10,8 +10,14 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe7fb; font: 16px system-ui, sans-serif; }
   canvas { display: block; cursor: grab; }
-  #hud { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 32px;
-         margin: 0; padding: 10px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; }
+  #hud { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 32px; align-items: center;
+         width: max-content; max-width: 90vw; padding: 10px 18px 10px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; }
+  #hud dl { display: flex; gap: 32px; margin: 0; }
+  #cog { padding: 4px 8px; background: none; font-size: 26px; line-height: 1; }
+  #settings { inset: 104px auto auto 50%; transform: translateX(-50%); margin: 0; border: 0; padding: 14px 18px;
+              border-radius: 14px; background: rgb(15 23 42 / .9); color: #fff; }
+  #settings:popover-open { display: flex; flex-direction: column; gap: 10px; }
+  #settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   #hud div { text-align: center; }
   #hud dt { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
   #hud dd { margin: 0; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -36,29 +42,28 @@
            margin: 0; padding: 0; list-style: none; } /* newest at the bottom, older lines leave at the top */
   #lines li { flex: none; overflow-wrap: anywhere; }
   #say { width: 100%; box-sizing: border-box; margin-top: 6px; pointer-events: auto; }
-  #chat small { opacity: .75; }
-  #say:not([hidden]) + small { display: none; }
+  #chat small { display: block; opacity: .75; }
 </style>
-<dl id="hud">
+<div id="hud"><dl>
   <div><dt>Power</dt><dd id="power">0</dd></div>
   <div><dt>Cadence</dt><dd id="cadence">0</dd></div>
   <div><dt>km/h</dt><dd id="speed">0</dd></div>
   <div><dt>km</dt><dd id="km">0.00</dd></div>
   <div><dt>Grade % (hill + Click)</dt><dd><span id="grade">0.0</span> <small id="gear">+0.0</small></dd></div>
-</dl>
+</dl><button id="cog" popovertarget="settings" aria-label="Settings">&#9881;&#xFE0E;</button></div>
+<div id="settings" popover>
+  <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
+  <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
 <div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
   <span id="starter" hidden><select id="lead" aria-label="Countdown"><option value="10">10 s<option value="20">20 s<option value="30">30 s
     <option value="60">60 s<option value="120">2 min<option value="180">3 min<option value="240">4 min<option value="300">5 min</select>
     <button id="start">Start countdown</button></span>
   <button id="override" hidden>Override: start now</button></div>
-<div id="chat" hidden><ol id="lines" aria-live="polite"></ol>
-  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden><small>/ chat · T hides it</small></div>
-<div id="bar"><button id="connect">Connect KICKR</button><button id="click">Connect Click</button>
-  <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
-  <input id="name" placeholder="Your name" maxlength="20" aria-label="Your name">
-  <span id="status" role="status">Demo ride</span><span id="room"></span>
-  <span>A / D steer · W / S demo speed · drag to look around</span></div>
+<div id="chat"><ol id="lines" aria-live="polite"></ol>
+  <small id="status" role="status">Demo ride</small><small id="room"></small>
+  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden></div>
+<div id="bar"><button id="connect">Connect KICKR</button><button id="click">Connect Click</button></div>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -145,7 +150,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.append(renderer.domElement);
 // Drag to turn the camera around the rider, scroll or pinch to zoom.
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.7, 0); // aim over the helmet so the horizon stays in view
+controls.target.set(0, 1.9, 0); // aim over the helmet: the horizon sits 27 % down the screen (1.7 put it at 22 %)
 controls.enablePan = false; // the rider stays centered
 controls.minDistance = 2;
 controls.maxDistance = 12;
@@ -767,6 +772,55 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   const t = Array.from({ length: 10 }, (_, i) => i * 1000); // ten lines, a second apart
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
+// The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
+const VERSION = "0.2-alpha"; // bump with every change to main
+const chat = $("chat"), lines = $("lines"), field = $("say");
+const show = (name, text) => {
+  const li = document.createElement("li"), b = document.createElement("b");
+  b.textContent = `${name || "Rider"}: `;
+  li.append(b, text); // a string is appended as text, never as HTML
+  lines.append(li);
+  if (lines.children.length > 12) lines.firstChild.remove();
+};
+const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
+  ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"]];
+show("Tailwind", `version ${VERSION} · type /help`);
+let send = () => {}; // a ride replaces this with passing the line on to the other riders
+const spoke = []; // when this rider sent a line
+const quit = () => {
+  field.blur(); // first: a hidden field that still had the focus would swallow the steering keys
+  field.hidden = true;
+};
+field.onkeydown = (e) => {
+  if (e.key === "Escape") quit();
+  if (e.key !== "Enter" || e.isComposing || field.readOnly) return;
+  // "/" opens the field without landing in it, so typing /help leaves "help" there
+  const text = tidy(field.value), now = performance.now(), help = /^\/?help$/i.test(text), ms = text && !help && pause(spoke, now);
+  if (ms) { // too many: the field says so, and gets the line back when it may go
+    field.value = "wait...";
+    field.readOnly = true;
+    setTimeout(() => Object.assign(field, { value: text, readOnly: false }), ms);
+    return;
+  }
+  if (help) for (const [key, what] of HELP) show(key, what);
+  else if (text) {
+    spoke.push(now);
+    send(text);
+    show(me.value, text);
+  }
+  field.value = ""; // the field stays open for the next line; Esc leaves
+};
+// / opens the chat field, T shows or hides the chat; - and + shift a gear like the Click's buttons, so the Click is optional.
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return; // typing, or the browser's own Cmd+T / Cmd+-
+  if (e.code === "KeyT") chat.hidden = !chat.hidden;
+  const gear = { "+": 1, "=": 1, "-": -1 }[e.key]; // = is + without Shift
+  if (gear) shift(gear);
+  if (e.key !== "/") return;
+  e.preventDefault(); // or the "/" lands in the field, and Firefox opens its quick find
+  chat.hidden = field.hidden = false;
+  field.focus();
+});
 
 // Big rides. Trystero's scale() gives each browser a handful of direct links and passes messages on between them. One
 // rider is the admin and keeps the directory: every ASK ms each rider tells the admin where they are and hears back
@@ -932,51 +986,13 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
   // so `peerId` is who wrote it however far it travelled. Nothing is kept for riders who join later. What others send
   // is not trusted: it is tidied and counted again here and shown as text, under the name their rider has on this page.
   // shortcut: a rider too far off to be drawn (rides of more than about 17) has no name here and is "Rider", send names to everyone for rides that big
-  const say = room.makeAction("say"), chat = $("chat"), lines = $("lines"), box = $("say");
-  const spoke = [], theirs = new Map(); // when this rider sent a line; peer id -> when that rider did
-  const show = (name, text) => {
-    const li = document.createElement("li"), b = document.createElement("b");
-    b.textContent = `${name || "Rider"}: `;
-    li.append(b, text); // a string is appended as text, never as HTML
-    lines.append(li);
-    if (lines.children.length > 12) lines.firstChild.remove();
-  };
-  chat.hidden = false;
+  const say = room.makeAction("say"), theirs = new Map(); // peer id -> when that rider sent a line
+  send = (text) => say.send(text);
   say.onMessage((m, { peerId }) => {
     const text = tidy(m), now = performance.now(), times = theirs.get(peerId) ?? theirs.set(peerId, []).get(peerId);
     if (!text || pause(times, now, 55000)) return; // 55 s, not 60: lines sent a minute apart can arrive a little closer together
     times.push(now);
     show(others.get(peerId)?.name, text);
-  });
-  const quit = () => {
-    box.blur(); // first: a hidden field that still had the focus would swallow the steering keys
-    box.hidden = true;
-  };
-  box.onkeydown = (e) => {
-    if (e.key === "Escape") quit();
-    if (e.key !== "Enter" || e.isComposing || box.readOnly) return;
-    const text = tidy(box.value), now = performance.now(), ms = text && pause(spoke, now);
-    if (ms) { // too many: the field says so, and gets the line back when it may go
-      box.value = "wait...";
-      box.readOnly = true;
-      setTimeout(() => Object.assign(box, { value: text, readOnly: false }), ms);
-      return;
-    }
-    if (text) {
-      spoke.push(now);
-      say.send(text);
-      show(me.value, text);
-    }
-    box.value = "";
-    quit();
-  };
-  addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey || e.altKey) return; // typing, or the browser's own Cmd+T
-    if (e.code === "KeyT" && !e.repeat) chat.hidden = !chat.hidden;
-    if (e.key !== "/") return;
-    e.preventDefault(); // or the "/" lands in the field, and Firefox opens its quick find
-    chat.hidden = box.hidden = false;
-    box.focus();
   });
 }, (err) => ($("room").textContent = `Ride ${ride}: ${err.message}`));
 
@@ -1081,6 +1097,8 @@ async function setupTrainer(gatt) {
   if (demo) Object.assign(live, { power: 0, cadence: 0, speed: 0 });
   demo = false;
   shift(0); // send the current grade, also after a reconnect
+  chat.hidden = false;
+  show(gatt.device.name, "start riding, use those pedals!");
 }
 
 async function setupClick(gatt) {
