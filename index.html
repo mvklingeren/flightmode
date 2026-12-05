@@ -59,6 +59,7 @@
   <label>Bike color <select id="coat"></select></label>
   <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
   <label>Face <select id="face"></select></label>
+  <label>Mood <select id="mood"></select></label>
   <label>Jersey <select id="jersey"></select></label>
   <label>Show helmet <input id="lid" type="checkbox" checked></label>
   <label>Helmet <select id="style"></select></label>
@@ -294,6 +295,8 @@ const JERSEYS = {
   Chevrons: [0xf97316, 0x111827, 6], Fade: [0x7c3aed, 0xec4899, 7], Sleeves: [0xfacc15, 0x111827, 8],
 };
 const PAINTS = { Blue: 0x1d4ed8, Red: 0xe11d48, Black: 0x111827, White: 0xe2e8f0, Yellow: 0xfacc15, Green: 0x16a34a, Orange: 0xf97316, Pink: 0xec4899 };
+// Moods: [the face's shape key in the rider files, how far the lids hang (0 open, 1 shut)]. riders/make.py makes the faces.
+const MOODS = { Neutral: ["", 0], Smile: ["smile", 0.1], Sad: ["sad", 0.25], Tired: ["tired", 0.5], Angry: ["angry", 0.15], Surprised: ["surprised", 0] };
 const SHORTS = { value: new THREE.Color(0x0f172a) };
 // The body's skin with the kit drawn over it. Per vertex _KIT says how far inside the jersey's and the shorts' hems it
 // is, and each pixel past 0 gets that kit, so hems are clean lines. Patterns are laid out on the standing body
@@ -442,7 +445,7 @@ function makeRider() {
   bike.traverse((o) => (o.castShadow = true));
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, wear, jersey, coat, look: null, body: null, helmet: "" };
+  const rider = { bike, frames, wheels, pose, dress, wear, jersey, coat, look: null, body: null, helmet: "", mood: "Neutral" };
   const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 } };
   function jersey(name) { // a name in JERSEYS
     const [base, accent, pattern] = JERSEYS[name];
@@ -470,7 +473,8 @@ function makeRider() {
     }
     worn.position.copy(crown);
   }
-  let legs = [];
+  let legs = [], facial = [], droop = 0; // facial: the meshes with faces to pull; droop: how far the lids hang now
+  const own = Math.random() * 1e6; // so no two riders blink together
   const at = (b) => bike.worldToLocal(b.getWorldPosition(v(0, 0))); // where bone b is, on the bike
   function dress(look) {
     rider.look = look;
@@ -478,7 +482,9 @@ function makeRider() {
       if (rider.look !== look) return; // changed again, or gone, while loading
       strip(rider.body);
       const body = (rider.body = SkeletonUtils.clone(source)), bone = {};
+      facial = [];
       body.traverse((o) => {
+        if (o.morphTargetDictionary) facial.push(o);
         if (o.isBone) bone[o.name] = o;
         if (o.material?.name.endsWith(".body")) o.material = kitted(o.material, kit);
       });
@@ -540,6 +546,12 @@ function makeRider() {
       aim(bike, calf, foot, ankle);
       aim(bike, foot, toe, ball);
     }
+    // The face: the mood's shape key fades in and the others out, and the lids hang as the mood has them, or blink.
+    const [key, lids] = MOODS[rider.mood], shut = Math.max(blink(performance.now() / 1000, own), (droop += (lids - droop) * 0.1));
+    for (const m of facial) for (const [name, i] of Object.entries(m.morphTargetDictionary)) {
+      const f = m.morphTargetInfluences;
+      f[i] = name === "blink" ? shut : f[i] + ((name === key ? 1 : 0) - f[i]) * 0.1;
+    }
   }
   return rider;
 }
@@ -577,6 +589,13 @@ const drift = (x, seed) => { // hash, smoothed between whole numbers: slow chang
   const i = Math.floor(x), t = (x - i) ** 2 * (3 - 2 * (x - i));
   return hash(i, seed) * (1 - t) + hash(i + 1, seed) * t;
 };
+// A blink at time t (s): 0 open to 1 shut. One in every 4 s, 0.2 s long, at a moment that differs from one 4 s to the next
+// and, by `seed`, from rider to rider.
+const blink = (t, seed) => {
+  const n = Math.floor(t / 4), x = (t - n * 4 - hash(n, seed) * 3.8) / 0.2;
+  return x > 0 && x < 1 ? Math.sin(Math.PI * x) : 0;
+};
+console.assert([0, 1, 2].every((n) => [19, 20].includes([...Array(400)].filter((_, i) => blink(n * 4 + i / 100, 5) > 0).length)), "blink self-check");
 console.assert(hash(7, 3) === hash(7, 3) && hash(7, 3) !== hash(3, 7) && hash(-7, 3) >= 0 && hash(-7, 3) < 1, "hash self-check");
 
 // The mountain road (scenery=mountain) is a table over s, built one pass at a time as the ride reaches it: a valley, a
@@ -965,6 +984,13 @@ coat.value = named(PAINTS, localStorage.kickrPaint, "Blue");
   rider.coat(coat.value);
   e?.target.blur();
 })();
+const feeling = $("mood"); // kept for the next ride
+feeling.append(...Object.keys(MOODS).map((name) => new Option(name)));
+feeling.value = named(MOODS, localStorage.kickrMood, "Neutral");
+(feeling.onchange = (e) => {
+  rider.mood = localStorage.kickrMood = feeling.value;
+  e?.target.blur();
+})();
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
 const keys = new Set();
 addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
@@ -1034,6 +1060,7 @@ function addTest() {
   o.rider.wear(any(Object.keys(HELMETS)));
   o.rider.jersey(any(Object.keys(JERSEYS)));
   o.rider.coat(any(Object.keys(PAINTS)));
+  o.rider.mood = any(Object.keys(MOODS));
   o.rider.bike.add((o.tag = tag(o.name)));
   world.add(o.rider.bike);
   others.set(`test${tests}`, o);
@@ -1062,7 +1089,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.10-alpha"; // bump with every change to main
+const VERSION = "0.11-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1244,6 +1271,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
     o.rider.wear(named(HELMETS, m.helmet, ""));
     o.rider.jersey(named(JERSEYS, m.jersey, "Teal"));
     o.rider.coat(named(PAINTS, m.paint, "Blue"));
+    o.rider.mood = named(MOODS, m.mood, "Neutral");
   });
   room.onPeerLeave(({ peerId }) => {
     if (others.has(peerId)) leave(peerId);
@@ -1260,7 +1288,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), jersey: shirt.value, paint: coat.value, name: me.value };
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), jersey: shirt.value, paint: coat.value, mood: feeling.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
