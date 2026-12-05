@@ -325,53 +325,96 @@ function kitted(skin, kit) {
   return m;
 }
 
-// Helmets: a shell, the top of a stretched sphere with vents cut through it, and on some a peak, visor or tail. They sit
-// over the skull, the rim at the brow and the back lower than the front, clear of every rider's hair. x is ahead, y up.
-// A vent is [u, from, to, wide]: u goes round the shell (0.5 ahead, 0 behind, 0.25 right), from and to go down it
-// (0 the top, 1 the rim), wide is its width in u.
-function shell(g, color, vents = [], sx = 0.14, sy = 0.11, sz = 0.105, cut = 0.56) {
+// Helmets: a shell with vents cut in it, and on some a peak, visor or tail. They are built one unit in radius, x ahead
+// and y up, and wear() stretches them over the rider's own skull, the back lower than the front.
+// What their lacquer mirrors: sky overhead, haze at the horizon, grass below.
+const SKY = (() => {
   const c = document.createElement("canvas"), x = c.getContext("2d");
-  Object.assign(c, { width: 512, height: 128 });
-  x.fillStyle = new THREE.Color(color).getStyle();
-  x.fillRect(0, 0, 512, 128);
-  x.globalCompositeOperation = "destination-out"; // vents are holes
-  for (const [u, from, to, wide] of vents)
-    for (const k of [0, 1]) { // and once more a turn round, for vents across the back
-      x.beginPath();
-      x.roundRect((u + k - wide / 2) * 512, from * 128, wide * 512, (to - from) * 128, 6);
-      x.fill();
-    }
-  const m = add(g, new THREE.SphereGeometry(1, 48, 16, 0, Math.PI * 2, 0, Math.PI * cut), 0xffffff);
-  Object.assign(m.material, { map: new THREE.CanvasTexture(c), alphaTest: 0.5, side: THREE.DoubleSide });
-  m.material.map.colorSpace = THREE.SRGBColorSpace;
-  m.scale.set(sx, sy, sz);
+  Object.assign(c, { width: 64, height: 32 });
+  const g = x.createLinearGradient(0, 0, 0, 32);
+  [[0, "#1d4f91"], [0.42, "#7fb2e6"], [0.49, "#ffffff"], [0.52, "#3f6233"], [1, "#16230f"]].forEach((stop) => g.addColorStop(...stop));
+  x.fillStyle = g;
+  x.fillRect(0, 0, 64, 32);
+  const t = new THREE.CanvasTexture(c);
+  return Object.assign(t, { mapping: THREE.EquirectangularReflectionMapping, colorSpace: THREE.SRGBColorSpace });
+})();
+const lacquer = (parent, geometry, color) => {
+  const m = new THREE.Mesh(geometry, new THREE.MeshPhysicalMaterial({ color, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.04, envMap: SKY }));
+  parent.add(m);
   return m;
+};
+// The shell is a ball, higher behind and drawn out there by `tail`. It reaches `cut` of the way round the ball at the
+// brow and RIM further at the nape, tucking in under its widest. Inside it is a dark liner, a little smaller, flaring
+// out to meet the rim: the shell has a thickness, and the vents are dark hollows in it.
+// A vent is [across, from, to, wide], a slot running fore and aft: across is how far to the side it lies (0 the middle,
+// 1 the right ear), from and to go over the shell (0.25 the brow, 0.5 the top, 0.75 the back), wide is its width in `across`.
+const RIM = 0.18, LINER = 0.94, BROW = 0.055, SHELL = 0.015; // SHELL: metres from the skin to the lacquer
+function shell(g, color, vents = [], cut = 0.52, tail = 0.12) {
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  Object.assign(c, { width: 512, height: 256 });
+  x.fillStyle = "#fff";
+  x.fillRect(0, 0, 512, 256);
+  x.globalCompositeOperation = "destination-out"; // vents are holes
+  for (const [across, from, to, wide] of vents) {
+    x.beginPath();
+    x.roundRect(from * 512, (1 + across - wide / 2) * 128, (to - from) * 512, wide * 128, 8);
+    x.fill();
+  }
+  const W = 48, geo = new THREE.SphereGeometry(1, W, 24, 0, Math.PI * 2, 0, 1), p = geo.attributes.position, uv = geo.attributes.uv; // only the grid of a cap is kept
+  for (let i = 0; i < p.count; i++) {
+    const a = uv.getX(i) * Math.PI * 2, down = (1 - uv.getY(i)) * Math.PI * (cut + RIM * (0.5 + 0.5 * Math.cos(a)) ** 4); // the rim stays over the ears and dips behind them
+    const x = -Math.cos(a) * Math.sin(down), y = Math.cos(down), z = Math.sin(a) * Math.sin(down), back = Math.max(0, -x);
+    p.setXYZ(i, x * (1 + tail * back * back), y * (1 + 0.1 * back), z);
+    uv.setXY(i, 0.5 - Math.atan2(x, y) / (Math.PI * 2), 0.5 + z / 2); // the map lies over the ball front to back, and across it
+  }
+  const liner = geo.clone().scale(LINER, LINER, LINER), q = liner.attributes.position;
+  for (let i = p.count - W - 1; i < p.count; i++) q.setXYZ(i, p.getX(i), p.getY(i), p.getZ(i)); // the rim
+  liner.computeVertexNormals();
+  geo.computeVertexNormals();
+  const n = geo.attributes.normal; // the grid's seam runs down the back: one normal for both of its sides, or the gloss shows a crease
+  for (let i = 0; i < n.count; i += W + 1) n.setXYZ(i, n.getX(i), n.getY(i), 0), n.setXYZ(i + W, n.getX(i), n.getY(i), 0);
+  const m = lacquer(g, geo, color);
+  Object.assign(m.material, { map: new THREE.CanvasTexture(c), alphaTest: 0.5 });
+  add(g, liner, 0x111827).material.side = THREE.DoubleSide;
+  g.userData.cut = cut;
 }
-// n vents side by side round u, `gap` apart.
-const row = (u, n, gap, from, to, wide = gap * 0.55) => Array.from({ length: n }, (_, i) => [u + (i - (n - 1) / 2) * gap, from, to, wide]);
-// A peak over the eyes, `deep` metres long, dipping forward.
+// n vents side by side, `gap` apart across the shell.
+const row = (n, gap, from, to, wide = gap * 0.5) => Array.from({ length: n }, (_, i) => [(i - (n - 1) / 2) * gap, from, to, wide]);
+// A peak over the eyes, `deep` long, dipping forward.
 function peak(g, color, deep) {
-  const m = add(g, new THREE.BoxGeometry(deep, 0.006, 0.15), color);
-  m.position.set(0.13 + deep / 3, -0.012, 0);
+  const m = add(g, new THREE.BoxGeometry(deep, 0.05, 1.4), color);
+  m.position.set(0.9 + deep / 2, -0.02, 0);
   m.rotation.z = -0.25;
 }
 const HELMETS = {
-  Road: (g) => shell(g, 0xf8fafc, [...row(0.5, 5, 0.06, 0.15, 0.6), ...row(0, 5, 0.06, 0.2, 0.7), ...row(0.25, 2, 0.06, 0.35, 0.7), ...row(0.75, 2, 0.06, 0.35, 0.7)]),
-  Aero: (g) => (shell(g, 0x111827, [...row(0.5, 3, 0.05, 0.4, 0.65), ...row(0, 2, 0.06, 0.3, 0.6)], 0.15, 0.105).material.roughness = 0.3),
+  Road: (g) => shell(g, 0xe5e7eb, [...row(5, 0.3, 0.29, 0.46), ...row(5, 0.3, 0.53, 0.75)]),
+  Aero: (g) => shell(g, 0x111827, [...row(3, 0.3, 0.3, 0.37, 0.1), ...row(2, 0.3, 0.66, 0.74, 0.1)], 0.52, 0.3),
   "Time trial": (g) => {
-    shell(g, 0x1d4ed8, [], 0.15, 0.105);
-    const tail = add(g, new THREE.ConeGeometry(0.075, 0.24, 24).rotateZ(Math.PI / 2), 0x1d4ed8); // its point behind
-    tail.position.set(-0.13, 0.02, 0);
-    tail.scale.set(1, 0.8, 1.3);
-    tail.rotation.z = 0.25; // down along the back
-    const visor = add(g, new THREE.SphereGeometry(1, 24, 6, Math.PI - 0.9, 1.8, Math.PI * 0.56, Math.PI * 0.14), 0x0f172a);
-    visor.scale.set(0.155, 0.105, 0.11);
-    visor.material.roughness = 0.2;
+    shell(g, 0x1d4ed8, [], 0.52, 0.8); // its tail drawn out to a point down the back
+    lacquer(g, new THREE.SphereGeometry(1.03, 24, 6, Math.PI - 0.9, 1.8, Math.PI * 0.52, Math.PI * 0.16), 0x0f172a); // visor
   },
-  Mountain: (g) => (shell(g, 0x4d7c0f, [...row(0.5, 4, 0.07, 0.28, 0.6), ...row(0, 4, 0.07, 0.32, 0.68), ...row(0.25, 2, 0.07, 0.35, 0.65), ...row(0.75, 2, 0.07, 0.35, 0.65)]), peak(g, DARK, 0.07)),
-  Urban: (g) => (shell(g, 0x5eead4, [...row(0.5, 3, 0.07, 0.3, 0.45, 0.025), ...row(0, 3, 0.07, 0.3, 0.45, 0.025)], 0.14, 0.12, 0.11, 0.54), peak(g, 0x5eead4, 0.04)),
-  Race: (g) => shell(g, 0xdc2626, [...row(0.5, 3, 0.09, 0.1, 0.65, 0.06), ...row(0, 3, 0.09, 0.15, 0.7, 0.06), ...row(0.25, 1, 0, 0.3, 0.7, 0.05), ...row(0.75, 1, 0, 0.3, 0.7, 0.05)]),
+  Mountain: (g) => (shell(g, 0x4d7c0f, [...row(4, 0.34, 0.3, 0.44), ...row(4, 0.34, 0.55, 0.73)]), peak(g, DARK, 0.6)),
+  Urban: (g) => (shell(g, 0x5eead4, [...row(3, 0.3, 0.34, 0.41, 0.07), ...row(3, 0.3, 0.6, 0.67, 0.07)], 0.53, 0.04), peak(g, 0x5eead4, 0.35)),
+  Race: (g) => shell(g, 0xdc2626, [...row(3, 0.42, 0.28, 0.47, 0.22), ...row(3, 0.42, 0.53, 0.76, 0.22), ...row(2, 1.6, 0.4, 0.6, 0.12)]),
 };
+// A rider's hair with the part a helmet covers left out, as pressed flat under it. `lid` holds the uniforms: lidFrame
+// takes the hair to the helmet's own unit ball, lidCut is the helmet's `cut`, 0 for no helmet.
+function capped(hair, lid) {
+  const m = hair.clone();
+  m.userData.kit = lid; // freed with the kitted skin
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, lid);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform mat4 lidFrame;\nvarying vec3 vLid;")
+      .replace("#include <skinning_vertex>", "#include <skinning_vertex>\nvLid = (lidFrame * vec4(transformed, 1.0)).xyz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float lidCut;\nvarying vec3 vLid;")
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        float behind = 0.5 - 0.5 * vLid.x / max(length(vLid.xz), 1e-4);
+        if (lidCut > 0.0 && acos(normalize(vLid).y) < PI * (lidCut + ${RIM} * pow(behind, 4.0))) discard;`);
+  };
+  return m;
+}
 
 // One rider on a bike: this page's own, and one more for each other rider in the ride.
 function makeRider() {
@@ -453,13 +496,15 @@ function makeRider() {
   function coat(name) { // a name in PAINTS
     for (const m of coats) m.color.set(PAINTS[name]);
   }
-  let worn = null, crown = null; // the helmet built on this rider; where it sits, once there is a head
+  const lid = { lidFrame: { value: new THREE.Matrix4() }, lidCut: { value: 0 } };
+  let worn = null, crown = null, fit = null; // the helmet built on this rider; where it sits and its size, once there is a head
   function wear(name) { // a name in HELMETS, or "" for none
     if (worn && worn.userData.name !== name) {
       worn.removeFromParent().traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
       worn = null;
     }
     rider.helmet = name;
+    lid.lidCut.value = 0;
     if (!name || !crown) return;
     if (!worn) {
       bike.add((worn = new THREE.Group()));
@@ -469,6 +514,10 @@ function makeRider() {
       worn.traverse((o) => (o.castShadow = true));
     }
     worn.position.copy(crown);
+    worn.scale.copy(fit);
+    worn.updateMatrix();
+    lid.lidFrame.value.copy(worn.matrix).invert().multiply(rider.body.matrix);
+    lid.lidCut.value = worn.userData.cut;
   }
   let legs = [];
   const at = (b) => bike.worldToLocal(b.getWorldPosition(v(0, 0))); // where bone b is, on the bike
@@ -478,15 +527,20 @@ function makeRider() {
       if (rider.look !== look) return; // changed again, or gone, while loading
       strip(rider.body);
       const body = (rider.body = SkeletonUtils.clone(source)), bone = {};
+      let skin;
       body.traverse((o) => {
         if (o.isBone) bone[o.name] = o;
-        if (o.material?.name.endsWith(".body")) o.material = kitted(o.material, kit);
+        if (o.material?.name.endsWith(".body")) (skin = o).material = kitted(o.material, kit);
+        else if (o.material?.alphaTest) o.material = capped(o.material, lid);
       });
       // Facing ahead with the hips over the saddle, scaled so its legs are LEG long.
       body.updateMatrixWorld(true);
       const p = (name) => bone[name].getWorldPosition(v(0, 0)), hips = p("thigh_l").add(p("thigh_r")).multiplyScalar(0.5);
       const s = LEG / (p("thigh_l").distanceTo(p("calf_l")) + p("calf_l").distanceTo(p("foot_l")));
       kit.kitNeck.value = p("neck_01").y; // standing, as the mesh is
+      // The skull from BROW over the head bone up, standing: its box places and sizes the helmet.
+      const head = p("head"), skull = new THREE.Box3(), spot = v(0, 0), q = skin.geometry.attributes.position;
+      for (let i = 0; i < q.count; i++) if (spot.fromBufferAttribute(q, i).applyMatrix4(skin.matrixWorld).y > head.y + BROW / s) skull.expandByPoint(spot);
       const upright = bone.head.getWorldQuaternion(new THREE.Quaternion());
       body.scale.setScalar(s);
       body.rotation.y = Math.PI / 2;
@@ -514,7 +568,10 @@ function makeRider() {
         const curl = ahead.clone().applyAxisAngle(across, 0.1).y < ahead.y ? 0.55 : -0.55;
         for (const f of ["index", "middle", "ring", "pinky"]) for (const n of [1, 2, 3]) bend(bike, bone[`${f}_0${n}_${side}`], across, curl);
       }
-      crown = at(bone.head).add(v(-0.01, 0.055)); // over the skull
+      const size = skull.getSize(v(0, 0)).multiplyScalar(s); // x across, z fore and aft
+      console.assert(size.x > 0.1 && size.x < 0.22 && size.z > size.x, "skull self-check: " + look);
+      crown = at(bone.head).add(v(((skull.max.z + skull.min.z) / 2 - head.z) * s, BROW));
+      fit = v(size.z / 2 + SHELL, size.y + SHELL * 0.7, size.x / 2 + SHELL); // lower on top, for a flatter crown
       wear(rider.helmet);
       legs = [["r", 1], ["l", -1]].map(([side, sign]) => {
         const [thigh, calf, foot, toe] = ["thigh", "calf", "foot", "ball"].map((n) => bone[`${n}_${side}`]);
@@ -1062,7 +1119,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.10-alpha"; // bump with every change to main
+const VERSION = "0.11-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
