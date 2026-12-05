@@ -70,7 +70,7 @@
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
   <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden></div>
-<div id="bar"><button id="connect">Connect KICKR</button><button id="click">Connect Click</button></div>
+<div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button></div>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -146,6 +146,24 @@ for (const [msg, want] of [["3708001001", "+"], ["3708011000", "-"], ["370801100
   ["2308ffdfffff0f", "+"], ["2308fffdffff0f", "-"], ["2308dfffffff0f", "-"], ["15", "null"]])
   console.assert(String(held(hex(msg))) === want, "held self-check", msg);
 console.assert(toHex(simCommand(-1.5)) === "1100006aff2833", "simCommand self-check");
+
+// Cycling Power Measurement (0x2A63): flags, watts, then the optional fields the flag bits announce.
+function parsePower(dv) {
+  const flags = dv.getUint16(0, true), out = { power: dv.getInt16(2, true) };
+  const i = 4 + (flags & 1) + (flags & 4 ? 2 : 0) + (flags & 16 ? 6 : 0); // pedal balance, torque, wheel revolutions
+  if (flags & 32) out.crank = [dv.getUint16(i, true), dv.getUint16(i + 2, true)]; // crank revolutions, last turn in 1/1024 s
+  return out;
+}
+// Cadence between two crank readings; both counters wrap at 65536.
+const rpm = ([revs, time], [revs0, time0]) => (((revs - revs0) & 0xffff) * 60 * 1024) / ((time - time0) & 0xffff);
+// Road speed (m/s) dt seconds on, from watts and grade (%): the rolling and air drag simCommand gives the KICKR, 83 kg of rider and bike.
+const roll = (v, watts, grade, dt) =>
+  Math.max(0, v + (dt / 83) * (watts / Math.max(v, 1) - 83 * 9.81 * (0.004 + grade / 100) - 0.51 * v * v));
+console.assert(JSON.stringify(parsePower(new DataView(hex("2000b4000a000004").buffer))) === '{"power":180,"crank":[10,1024]}'
+  && JSON.stringify(parsePower(new DataView(hex("3100b40064010000000008" + "0a000004").buffer))) === '{"power":180,"crank":[10,1024]}',
+  "parsePower self-check");
+console.assert(rpm([10, 2048], [9, 1024]) === 60 && rpm([0, 512], [65535, 64512]) === 40, "rpm self-check");
+console.assert(Math.abs(Array.from({ length: 600 }).reduce((v) => roll(v, 200, 0, 0.1), 0) * 3.6 - 25.3) < 0.2, "roll self-check: 200 W on the flat");
 
 const scene = new THREE.Scene();
 const HAZE = 0xcfe7fb; // the sky at the horizon, and what distance fades to
@@ -856,7 +874,7 @@ addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
 const axis = (plus, minus) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 0);
 const LEFT_EDGE = 0.4 - HALF, RIGHT_EDGE = HALF - 0.4; // lane is metres right of the centre line; keep the tyres on the tarmac
-let demo = true, cruise = live.speed, lane = 1.5, steer = 0;
+let demo = true, meter = 0, cruise = live.speed, lane = 1.5, steer = 0; // meter: when the power meter last sent watts
 let ridden = 0, slope = 0, laid; // metres along the route, climb per metre of road there, ground row last laid
 let angle = 0, km = 0, pace = 0, last; // pace: route metres per second
 
@@ -928,7 +946,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.5-alpha"; // bump with every change to main
+const VERSION = "0.6-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1163,6 +1181,10 @@ const frame = (now) => {
     live.power = 180 * (cruise / 30) ** 3;
     live.speed = cruise * (1 - 3 * slope); // same effort: slower uphill, faster downhill
   }
+  if (meter) { // a power meter sends only watts: the speed follows from them and the grade a KICKR rider would feel
+    if (now - meter > 3000) live.power = live.cadence = 0; // it went quiet
+    live.speed = 3.6 * roll(live.speed / 3.6, live.power, target(), dt);
+  }
   if (ride) {
     waiting &&= !(now >= go);
     $("lobby").hidden = !waiting;
@@ -1259,6 +1281,25 @@ async function setupTrainer(gatt) {
   show(gatt.device.name, "start riding, use those pedals!");
 }
 
+// A power meter (pedals, crank) on a plain trainer: it sends watts and crank turns, and takes no grade.
+async function setupMeter(gatt) {
+  const data = await (await gatt.getPrimaryService(0x1818)).getCharacteristic(0x2a63);
+  let crank, turned = 0;
+  data.addEventListener("characteristicvaluechanged", (e) => {
+    const m = parsePower(e.target.value);
+    meter = performance.now();
+    live.power = Math.max(0, m.power);
+    if (m.crank && crank && m.crank[1] !== crank[1]) [live.cadence, turned] = [Math.min(200, rpm(m.crank, crank)), meter];
+    else if (meter - turned > 3000) live.cadence = 0; // no crank turn for 3 s: freewheeling
+    crank = m.crank;
+  });
+  await data.startNotifications();
+  if (demo) Object.assign(live, { power: 0, cadence: 0, speed: 0 });
+  demo = false;
+  chat.hidden = false;
+  show(gatt.device.name, "start riding, use those pedals!");
+}
+
 async function setupClick(gatt) {
   const [service] = await gatt.getPrimaryServices(); // only the Zwift services are visible to this page
   let down = [];
@@ -1298,6 +1339,7 @@ const chooser = (button, options, setup) => {
   button.onclick = () => navigator.bluetooth.requestDevice(options).then((device) => keepLinked(device, setup), (err) => say(err.message));
 };
 chooser($("connect"), { filters: [{ services: [0x1826] }, { namePrefix: "KICKR" }], optionalServices: [0x1826] }, setupTrainer);
+chooser($("meter"), { filters: [{ services: [0x1818] }] }, setupMeter);
 chooser($("click"), { filters: [{ manufacturerData: [{ companyIdentifier: 0x094a }] }], optionalServices: ZWIFT }, setupClick);
 if (!navigator.bluetooth) say("Demo ride. The trainer and Click need Chrome or Edge (Web Bluetooth).");
 </script>
