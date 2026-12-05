@@ -8,7 +8,7 @@
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
      Climb a mountain pass instead of the countryside: add scenery=mountain to the address -->
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe7fb; font: 16px system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
   canvas { display: block; cursor: grab; }
   #hud { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 32px; align-items: center;
          width: max-content; max-width: 90vw; padding: 10px 18px 10px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; }
@@ -170,9 +170,10 @@ console.assert(rpm([10, 2048], [9, 1024]) === 60 && rpm([0, 512], [65535, 64512]
 console.assert(Math.abs(Array.from({ length: 600 }).reduce((v) => roll(v, 200, 0, 0.1), 0) * 3.6 - 25.3) < 0.2, "roll self-check: 200 W on the flat");
 
 const scene = new THREE.Scene();
-const HAZE = 0xcfe7fb; // the sky at the horizon, and what distance fades to
+const HAZE = 0xf6cfd3; // the evening sky at the horizon, and what distance fades to
 scene.background = new THREE.Color(HAZE);
-scene.fog = new THREE.Fog(HAZE, 120, 800); // gone by LOOP/2, where scenery stops being filled in
+// Gone where the ground sheet ends. From the mountain the valley is far below, so there the land is laid, and seen, further.
+scene.fog = MOUNTAIN ? new THREE.Fog(HAZE, 300, 1400) : new THREE.Fog(HAZE, 120, 800);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 2000);
 camera.position.set(0, 2.7, 3.4); // straight behind the rider, looking down over the helmet
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -187,12 +188,12 @@ controls.minDistance = 2;
 controls.maxDistance = 12;
 controls.maxPolarAngle = Math.PI / 2 - 0.03; // stay above the road
 controls.update();
-const sun = new THREE.DirectionalLight(0xffffff, 2.4);
-sun.position.set(5, 8, -1.5);
+const sun = new THREE.DirectionalLight(0xffc9a0, 2.3); // low and warm: an evening sun
+sun.position.set(6, 3.4, -2.5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
 Object.assign(sun.shadow.camera, { left: -2.5, right: 2.5, top: 2.5, bottom: -2.5, near: 1, far: 20 });
-scene.add(new THREE.HemisphereLight(0xffffff, 0x5b8a47, 1.5), sun);
+scene.add(new THREE.HemisphereLight(0xffd6de, 0x5b7a4f, 1.4), sun);
 
 const mat = (color, roughness = 0.75) => new THREE.MeshStandardMaterial({ color, roughness });
 const v = (x, y, z = 0) => new THREE.Vector3(x, y, z);
@@ -675,14 +676,21 @@ const clear = (x, s, m) => {
 const FIELD = 96, CROPS = [0x6aa84f, 0x7fb858, 0x5c9a45, 0xd8c460, 0xe6d43c, 0x8a6a43, 0xa9c466], PASTURE = 3; // the first PASTURE are grass
 const crop = (s, side, far) => Math.floor(hash(Math.floor(s / FIELD) * 4 + (side > 0 ? 2 : 0) + (far ? 1 : 0), 11) * CROPS.length);
 const wood = (s, side) => drift(s / 140, side > 0 ? 21 : 22) > 0.56;
+// A creek runs beside the road now and then, CREEK m off it: a column of the ground sheet, so the water lies on the land.
+// creek(s) is how wide it is there, 0..1, signed by its side of the road: it narrows to nothing where it ends and
+// where the mountain road starts to climb (there 60 m of route holds far more road). Nothing else stands in it.
+const CREEK = MOUNTAIN ? 12 : 20;
+const creek = (s) => ramp(drift(s / 600, 90), 0.55, 0.65) * (1 - ramp((dist(s + 30) - dist(s - 30)) / 60, 1.2, 1.6)) * (drift(s / 900, 91) < 0.5 ? -1 : 1);
+const wet = (s, off) => creek(s) && Math.abs(off - Math.sign(creek(s)) * CREEK) < 3.5;
+console.assert([...Array(200)].some((_, i) => creek(i * 50)) && [...Array(200)].some((_, i) => !creek(i * 50)) && !wet(0, 0), "creek self-check: it comes and goes");
 
 // Road and ground are one sheet: rows of vertices across the route, each row centred on the road, with a column doubled
 // where a colour must end sharply (tarmac, verge, near field). It is laid again around the rider as they move on.
 // Rows are CELL m apart near the rider and wider beyond; each snaps to a multiple of its own spacing, so far ground
 // does not slide when the sheet is laid again.
-const LOOP = 1600, CELL = 2, HALF = 3.5; // scenery reaches LOOP/2 ahead and behind, where the fog ends
+const LOOP = 1600, CELL = 2, HALF = 3.5; // things beside the road reach LOOP/2 ahead and behind; the ground reaches as far as the fog
 const REACH = [[0, CELL]];
-for (const [to, step] of [[120, CELL], [408, 8], [792, 32]]) while (REACH.at(-1)[0] < to) REACH.push([REACH.at(-1)[0] + step, step]);
+for (const [to, step] of [[120, CELL], [408, 8], [792, 32], ...(MOUNTAIN ? [[1400, 64]] : [])]) while (REACH.at(-1)[0] < to) REACH.push([REACH.at(-1)[0] + step, step]);
 const ROWS = [...REACH.slice(1).map(([d, step]) => [-d, step]).reverse(), ...REACH]; // [metres behind the rider, spacing]
 const SIDE = [HALF, HALF, 7, 7, 12, 20, 30, 42, 60, 60, 80, 110, 150, 220, 290, 380, 490, 620, 780, 980], COLS = [...SIDE.map((o) => -o).reverse(), ...SIDE];
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, COLS.length - 1, ROWS.length - 1), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
@@ -755,7 +763,7 @@ function scatter(geo, span, per, rule, wild = false) {
     mesh.count = 0;
     for (let g = mid - (n >> 1); g < mid - (n >> 1) + n; g++) for (let j = 0; j < per; j++) {
       const o = rule(g, j);
-      if (!o) continue;
+      if (!o || (!o.water && wet(o.s, o.off))) continue;
       spot(o.s, o.off, o.lift);
       // On the mountain farmland thins out with height (`wild` things do not), and nothing stands on a leg above or below.
       if (MOUNTAIN && ((!wild && rnd(g, j, 99) > 1 - ramp(P.y, 30, 110)) || !clear(P.x, -P.z, Math.min(Math.abs(o.off) - 0.5, 10)))) continue;
@@ -782,6 +790,10 @@ const cone = (r, h, y) => new THREE.ConeGeometry(r, h, 7).translate(0, y + h / 2
 const blob = (r, x, y, z) => new THREE.IcosahedronGeometry(r, 1).translate(x, y, z);
 
 scatter(paint(0xf8fafc, rod(0.14, 0.01)), 5, 1, (g) => !MOUNTAIN && { s: g * 5 - 1, off: 0, lift: 0.02, aim: [g * 5 + 1, 0, 0.02] }); // lane dashes: a mountain road has no centre line
+scatter(paint(0x4f9df0, rod(4, 0.02)), 8, 1, (g) => { // the creek, in 8 m lengths
+  const s = g * 8, w = creek(s), off = Math.sign(w) * CREEK;
+  return w * creek(s + 8) > 0 && { s, off, lift: 0.08, scale: Math.abs(w), aim: [s + 8, off, 0.08], water: true };
+}, true);
 const tree = (pines) => (g, j) => {
   const side = rnd(g, j, 1) < 0.5 ? -1 : 1, s = (g + rnd(g, j, 2)) * 10, dense = wood(s, side);
   if (!dense && rnd(g, j, 3) > 0.1) return; // open country keeps the odd lone tree
@@ -877,7 +889,7 @@ if (MOUNTAIN) {
 const backdrop = new THREE.Group();
 scene.add(backdrop);
 const distant = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.BackSide, depthTest: false, depthWrite: false });
-const ZENITH = new THREE.Color(0x3f8fe0), HORIZON = new THREE.Color(HAZE);
+const ZENITH = new THREE.Color(0x7f93d8), HORIZON = new THREE.Color(HAZE);
 const dome = new THREE.Mesh(shade(new THREE.SphereGeometry(1500, 24, 12), (i, at) => C.lerpColors(HORIZON, ZENITH, clamp(at.getY(i) / 1500, 0, 1) ** 0.55)), distant);
 dome.renderOrder = -3;
 backdrop.add(dome);
@@ -887,15 +899,15 @@ function ridge(radius, height, hex, seed, order) {
   const mesh = new THREE.Mesh(shade(new THREE.CylinderGeometry(radius, radius, 1, 240, rings, true), (i, at) => {
     const ring = Math.floor(i / 241), top = height * Math.max(0.1, 0.55 + 0.45 * crest(Math.atan2(at.getX(i), at.getZ(i)))); // ring 0 is the crest, the last the foot
     at.setY(i, ring === rings ? 0 : top * (1 - 0.3 * ring));
-    return C.set(ring === rings ? HAZE : MOUNTAIN && !ring && top > height * 0.6 ? 0xf1f4f8 : hex);
+    return C.set(ring === rings ? HAZE : MOUNTAIN && !ring && top > height * 0.6 ? 0xf8dcd6 : hex);
   }), distant);
   mesh.renderOrder = order;
   backdrop.add(mesh);
 }
-ridge(1400, MOUNTAIN ? 520 : 210, MOUNTAIN ? 0x8793ab : 0x8aa9cf, 1, -2);
-ridge(1300, MOUNTAIN ? 280 : 105, MOUNTAIN ? 0x7c8990 : 0x86a8b4, 2, -1);
+ridge(1400, MOUNTAIN ? 520 : 210, MOUNTAIN ? 0x9a8fb4 : 0xa59cc8, 1, -2);
+ridge(1300, MOUNTAIN ? 280 : 105, MOUNTAIN ? 0x857e9c : 0x9093b4, 2, -1);
 const clouds = new THREE.InstancedMesh(mergeGeometries([blob(1, 0, 0, 0), blob(0.75, 1.1, -0.1, 0.2), blob(0.8, -1.1, -0.15, -0.1), blob(0.7, 0.3, 0.35, -0.3),
-  blob(0.5, 2, -0.25, 0)]), new THREE.MeshStandardMaterial({ flatShading: true, fog: false }), 18);
+  blob(0.5, 2, -0.25, 0)]), new THREE.MeshStandardMaterial({ color: 0xffdcd8, flatShading: true, fog: false }), 18);
 for (let i = 0; i < 18; i++) {
   const a = hash(i, 70) * 6.28, r = 800 + hash(i, 71) * 800, k = 60 + hash(i, 72) * 80;
   clouds.setMatrixAt(i, M.compose(P.set(Math.sin(a) * r, 260 + hash(i, 73) * 300, Math.cos(a) * r), Q.setFromEuler(E.set(0, a, 0)), S.set(k, k * 0.45, k)));
@@ -1089,7 +1101,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.11-alpha"; // bump with every change to main
+const VERSION = "0.12-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
