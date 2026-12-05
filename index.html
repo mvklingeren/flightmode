@@ -7,7 +7,7 @@
      Ride together: everyone opens the same address ending in ?ride=<name of the ride> and types their own name.
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
      Climb a mountain pass instead of the countryside: add scenery=mountain to the address
-     The road's surface changes along the ride; road=asphalt, worn, gravel, cobbles or path keeps one -->
+     The road's surface changes along the ride; road=asphalt, worn, gravel or cobbles keeps one -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
   canvas { display: block; cursor: grab; }
@@ -705,8 +705,9 @@ const TONE = new THREE.Color(), GRASS = new THREE.Color(0x4d8a41), ROCK = new TH
 // along the road, and 1 on the tarmac. Every SECTION m of road has one of KINDS, the same for every rider; road=<kind>
 // in the address keeps one. Metres along are counted from the whole section nearest the rider, so they stay precise far
 // into a ride, and the noise repeats every SECTION m, so nothing moves when that section changes.
-const KINDS = ["asphalt", "worn", "gravel", "cobbles", "path"], SECTION = 640, PIN = KINDS.indexOf(query.get("road"));
-const surface = (n) => (PIN >= 0 ? PIN : n < 1 ? 0 : [0, 0, 0, 1, 1, 2, 3, 4][Math.floor(hash(n, 70) * 8)]); // the start is asphalt
+const KINDS = ["asphalt", "worn", "gravel", "cobbles"], SECTION = 640, PIN = KINDS.indexOf(query.get("road"));
+const surface = (n) => (PIN >= 0 ? PIN : n < 1 ? 0 : [0, 0, 0, 1, 1, 2, 3][Math.floor(hash(n, 70) * 7)]); // the start is asphalt
+// The shader also draws kind 4, a red cycle path: off for now. Add "path" to KINDS and a 4 to the list above to bring it back.
 const KIND = { value: new Float32Array(32) }; // the kinds of the sections around the rider's: a mountain shows km of road
 console.assert(surface(0) === Math.max(PIN, 0) && KINDS.every((_, k) => PIN >= 0 || [...Array(80)].some((_, n) => surface(n) === k)), "surface self-check");
 ground.geometry.setAttribute("road", new THREE.Float32BufferAttribute(ROWS.length * COLS.length * 3, 3));
