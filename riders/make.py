@@ -4,6 +4,9 @@
 import sys, os, bpy, bmesh, numpy
 from bl_ext.blender_org.mpfb.services.humanservice import HumanService
 from bl_ext.blender_org.mpfb.services.exportservice import ExportService
+from bl_ext.blender_org.mpfb.services.targetservice import TargetService
+from bl_ext.blender_org.mpfb.services.clothesservice import ClothesService
+from bl_ext.blender_org.mpfb.services.locationservice import LocationService
 
 OUT = sys.argv[-1]
 RACE = {"caucasian": (0.9, 0.05, 0.05), "african": (0.05, 0.9, 0.05), "asian": (0.05, 0.05, 0.9)}
@@ -27,6 +30,16 @@ RIDERS = {
     "f8": (0.0, "caucasian", "young_caucasian_female2", "braid01", "eyebrow009", 0.29, (0.8, 1.0), True,
            [("head-round", 0.4), ("chin-prominent-incr", 0.3), ("nose-flaring-decr", 0.4)]),
 }
+# The faces a rider can pull: each a mix of MakeHuman's expression units, kept as a shape key for the page to fade in.
+# "blink" is the lids fully shut; the page also uses part of it for lids that hang, so the other faces leave the lids alone.
+FACES = {
+    "blink": {"eye-left-closure": 1, "eye-right-closure": 1},
+    "smile": {"mouth-corner-puller": 0.9, "mouth-elevation": 0.3},
+    "sad": {"mouth-depression": 0.9, "eyebrows-left-inner-up": 1, "eyebrows-right-inner-up": 1},
+    "tired": {"mouth-open": 0.35, "eyebrows-left-inner-up": 0.5, "eyebrows-right-inner-up": 0.5},
+    "angry": {"eyebrows-left-down": 1, "eyebrows-right-down": 1, "mouth-compression": 0.7, "nose-left-elevation": 0.5, "nose-right-elevation": 0.5},
+    "surprised": {"eyebrows-left-up": 1, "eyebrows-right-up": 1, "eye-left-opened-up": 1, "eye-right-opened-up": 1, "mouth-open": 0.4},
+}
 
 
 def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blonde=False, face=()):
@@ -49,6 +62,7 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
         if o.data.shape_keys:
             bpy.context.view_layer.objects.active = o
             bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
+    faces(body, race, [o for o in body.parent.children if o.name.endswith(("eyelashes02", brows))])
     cycling_shoes(body, (0.92, 0.92, 0.92) if gender < 0.5 else (0.02, 0.02, 0.02))
     if blonde:
         bleach(next(o for o in body.parent.children if o.name.endswith(hair)))
@@ -60,6 +74,37 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
                 m.node_tree.links.remove(link)
             bsdf.inputs["Alpha"].default_value = 1
     return body
+
+
+def coords(o):
+    co = numpy.empty(len(o.data.vertices) * 3, numpy.float32)
+    o.data.vertices.foreach_get("co", co)
+    return co
+
+
+# Gives the body a shape key for each of FACES. The lashes and brows ride on the skin, so they get the same keys:
+# MPFB fits them to the body again with each face on it, and how far that moved them is their shape key.
+def faces(body, race, hairs):
+    def fit(o):
+        ClothesService.fit_clothes_to_human(o, body, set_parent=False)
+        return coords(o)
+
+    rest = {o: coords(o) for o in hairs}
+    plain_fit = {o: fit(o) for o in hairs}
+    moved = {}
+    for face, mix in FACES.items():
+        for unit, weight in mix.items():
+            path = LocationService.get_mpfb_data(os.path.join("targets", "expression", "units", race, unit + ".target.gz"))
+            TargetService.load_target(body, path, weight=weight, name=unit)
+        moved[face] = {o: fit(o) - plain_fit[o] for o in hairs}
+        body.shape_key_add(name=face, from_mix=True).value = 0  # or it would be part of the next face's mix
+        for unit in mix:
+            body.shape_key_remove(body.data.shape_keys.key_blocks[unit])
+    for o in hairs:
+        o.data.vertices.foreach_set("co", rest[o])
+        o.shape_key_add(name="Basis")
+        for face in FACES:
+            o.shape_key_add(name=face).data.foreach_set("co", rest[o] + moved[face][o])
 
 
 # The sneakers come with long socks: cut them down to a low shoe in one plain colour, and show the leg above it again.
@@ -134,7 +179,7 @@ def export(name):
             img.scale(1024, max(1, h * 1024 // w))
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, name + ".glb"), export_format="GLB", use_selection=True,
-                              export_skins=True, export_animations=False, export_morph=False, export_yup=True,
+                              export_skins=True, export_animations=False, export_morph=True, export_morph_normal=False, export_yup=True,
                               export_image_format="WEBP", export_image_quality=80, export_attributes=True)
 
 
