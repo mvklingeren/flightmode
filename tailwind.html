@@ -117,7 +117,8 @@ function held(msg) {
   const f = varintFields(msg.subarray(1));
   if (msg[0] === 0x37) return [["+", 1], ["-", 2]].filter(([, n]) => f[n] === 0).map(([b]) => b); // Click v1: 0 = pressed
   const bits = f[1] ?? 0xffffffff; // Click v2 / Ride: active-low bitmap, left shifters = easier
-  return [["+", 0x3000], ["-", 0x0300]].filter(([, mask]) => (bits & mask) !== mask).map(([b]) => b);
+  // B (0x20) is also easier: the right Click v2 pod needs no Zwift unlock, so it can shift both ways alone.
+  return [["+", 0x3000], ["-", 0x0320]].filter(([, mask]) => (bits & mask) !== mask).map(([b]) => b);
 }
 // FTMS 0x11 indoor bike simulation: wind 0 m/s, grade in 0.01 %, rolling 0.0040, wind drag 0.51 kg/m.
 function simCommand(grade) {
@@ -128,7 +129,7 @@ function simCommand(grade) {
 const hex = (text) => Uint8Array.from(text.match(/../g), (pair) => parseInt(pair, 16));
 const toHex = (dv) => [...new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)].map((n) => n.toString(16).padStart(2, "0")).join("");
 for (const [msg, want] of [["3708001001", "+"], ["3708011000", "-"], ["3708011001", ""], ["2308ffffffff0f", ""],
-  ["2308ffdfffff0f", "+"], ["2308fffdffff0f", "-"], ["15", "null"]])
+  ["2308ffdfffff0f", "+"], ["2308fffdffff0f", "-"], ["2308dfffffff0f", "-"], ["15", "null"]])
   console.assert(String(held(hex(msg))) === want, "held self-check", msg);
 console.assert(toHex(simCommand(-1.5)) === "1100006aff2833", "simCommand self-check");
 
@@ -1053,7 +1054,9 @@ const ZWIFT = ["0000fc82-0000-1000-8000-00805f9b34fb", "00000001-19ca-4651-86e5-
 const zwiftChar = (n) => `0000000${n}-19ca-4651-86e5-fa29dcdd09d1`; // 2 = buttons, 3 = write, 4 = handshake reply
 const say = (text) => ($("status").textContent = text);
 let offset = 0, sent = 0, control = null, writes = Promise.resolve();
-const target = () => clamp((waiting ? 0 : slope * 100) + offset, GRADE_MIN, GRADE_MAX); // waiting at the start: level road, so a warm-up feels the Click's gear only
+// The trainer feels half the hill, like Zwift's default trainer difficulty: the full grade climbed too hard and descended too easy.
+const HILL_FEEL = 0.5;
+const target = () => clamp((waiting ? 0 : slope * 100 * HILL_FEEL) + offset, GRADE_MIN, GRADE_MAX); // waiting at the start: level road, so a warm-up feels the Click's gear only
 
 function shift(steps) {
   offset = clamp(offset + steps * GRADE_STEP, GRADE_MIN, GRADE_MAX);
@@ -1088,8 +1091,7 @@ async function setupClick(gatt) {
     if (now) {
       for (const button of now) if (!down.includes(button)) shift(button === "+" ? 1 : -1);
       down = now;
-    } else if (msg[0] === 0xff && msg[1] === 0x05) say("Click stopped sending: a Click v2 has to be unlocked by the Zwift app first");
-    else if (![0x15, 0x19, 0x52].includes(msg[0])) console.log("click", toHex(value)); // not idle, battery or "RideOn"
+    } else if (![0x15, 0x19, 0x52].includes(msg[0])) console.log("click", toHex(value)); // not idle, battery or "RideOn"; ff05 also comes from unlocked pods, so it is no lock sign
   };
   for (const n of [2, 4]) {
     const c = await service.getCharacteristic(zwiftChar(n));
