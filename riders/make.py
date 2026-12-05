@@ -1,13 +1,14 @@
 # Builds the riders with MPFB (MakeHuman for Blender) and exports each as riders/<name>.glb.
 # Needs Blender with the MPFB extension and the "MakeHuman system assets" pack (CC0), then:
 #   Blender -b -P riders/make.py -- riders
-import sys, os, bpy, bmesh
+import sys, os, bpy, bmesh, numpy
 from bl_ext.blender_org.mpfb.services.humanservice import HumanService
 from bl_ext.blender_org.mpfb.services.exportservice import ExportService
 
 OUT = sys.argv[-1]
 RACE = {"caucasian": (0.9, 0.05, 0.05), "african": (0.05, 0.9, 0.05), "asian": (0.05, 0.05, 0.9)}
-# name: gender (0 female, 1 male), race, skin, hair, eyebrows, weight (0.5 is average, riders are slim)
+# name: gender (0 female, 1 male), race, skin, hair, eyebrows, weight (0.5 is average, riders are slim), and optionally:
+# bust (cup size, firmness), blonde hair, and face targets that move the face away from the one its race and age give
 RIDERS = {
     "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.3),
     "m2": (1.0, "african", "young_african_male", "short04", "eyebrow004", 0.32),
@@ -21,17 +22,22 @@ RIDERS = {
     "f4": (0.0, "caucasian", "young_caucasian_female2", "bob01", "eyebrow009", 0.28),
     "f5": (0.0, "asian", "middleage_asian_female", "long01", "eyebrow008", 0.32),
     "f6": (0.0, "caucasian", "middleage_caucasian_female", "bob02", "eyebrow006", 0.31),
+    "f7": (0.0, "caucasian", "young_caucasian_female", "ponytail01", "eyebrow010", 0.3, (0.8, 1.0), True,
+           [("head-oval", 0.6), ("chin-width-decr", 0.4), ("nose-compression-compress", 0.3)]),
+    "f8": (0.0, "caucasian", "young_caucasian_female2", "braid01", "eyebrow009", 0.29, (0.8, 1.0), True,
+           [("head-round", 0.4), ("chin-prominent-incr", 0.3), ("nose-flaring-decr", 0.4)]),
 }
 
 
-def build(name, gender, race, skin, hair, brows, weight):
+def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blonde=False, face=()):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     c, a, s = RACE[race]
     info = {
         "phenotype": {"gender": gender, "age": 0.65 if skin.startswith("middleage") else 0.45, "muscle": 0.6, "weight": weight, "proportions": 0.6, "height": 0.5,
-                      "cupsize": 0.45, "firmness": 0.6, "race": {"caucasian": c, "african": a, "asian": s}},
+                      "cupsize": bust[0], "firmness": bust[1], "race": {"caucasian": c, "african": a, "asian": s}},
         "rig": "game_engine", "eyes": "low-poly.mhclo", "eyebrows": brows + ".mhclo", "eyelashes": "eyelashes02.mhclo",
-        "hair": hair + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "targets": [], "clothes": ["shoes05.mhclo"],
+        "hair": hair + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "clothes": ["shoes05.mhclo"],
+        "targets": [{"target": t, "value": v} for t, v in face],
         "skin_mhmat": skin + ".mhmat", "skin_material_type": "GAMEENGINE", "eyes_material_type": "MAKESKIN",
         "clothes_material_type": "GAMEENGINE", "skin_material_settings": {}, "eyes_material_settings": {},
         "expressions": [], "name": name,
@@ -44,6 +50,8 @@ def build(name, gender, race, skin, hair, brows, weight):
             bpy.context.view_layer.objects.active = o
             bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
     cycling_shoes(body, (0.92, 0.92, 0.92) if gender < 0.5 else (0.02, 0.02, 0.02))
+    if blonde:
+        bleach(next(o for o in body.parent.children if o.name.endswith(hair)))
     ExportService.bake_modifiers_remove_helpers(body, bake_masks=True)  # also drops the feet inside the shoes
     for o in [body] + [o for o in body.parent.children if o.name.endswith(".low-poly")]:  # skin and eyes are opaque
         for m in o.data.materials:
@@ -66,6 +74,19 @@ def cycling_shoes(body, rgb, top=0.09):
     shoes.data.materials.append(plain("shoes", rgb))
     hidden = next(g for g in body.vertex_groups if g.name.startswith("Delete."))
     hidden.remove([v.index for v in body.data.vertices if (body.matrix_world @ v.co).z > top - 0.01])
+
+
+# MakeHuman's hair textures are all dark. Keep each strand's light and shade, from dark gold up to pale blonde.
+def bleach(hair, dark=(0.42, 0.3, 0.14), light=(0.98, 0.88, 0.6)):
+    img = next(n.image for m in hair.data.materials for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and "diffuse" in n.image.name)
+    px = numpy.empty(len(img.pixels), numpy.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(-1, 4)
+    shade = px[:, :3] @ numpy.float32([0.3, 0.59, 0.11])
+    t = numpy.clip(shade / numpy.percentile(shade[px[:, 3] > 0.5], 95), 0, 1)[:, None]
+    px[:, :3] = numpy.float32(dark) + t * (numpy.float32(light) - numpy.float32(dark))
+    img.pixels.foreach_set(px.ravel())
+    img.update()
 
 
 def plain(name, rgb):

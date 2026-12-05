@@ -4,18 +4,18 @@ Notes for AI agents working in this repo.
 
 ## What this is
 
-Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the twelve riders in `riders/` (`m1`–`m6`, `f1`–`f6`).
+Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`).
 
 ## Riders
 
 - The riders are MakeHuman characters, CC0 like everything in the MakeHuman system assets: no credit needed, and they may be shared from this public repo. Use only CC0 MakeHuman assets in them; some community packs are CC-BY.
-- `riders/make.py` builds all twelve `.glb` files in Blender with the MPFB extension and the "MakeHuman system assets" pack installed. To change a rider, edit the script and run it again; don't hand-edit the `.glb` files:
+- `riders/make.py` builds all the `.glb` files in Blender with the MPFB extension and the "MakeHuman system assets" pack installed. To change a rider, edit the script and run it again; don't hand-edit the `.glb` files:
 
 ```bash
 /Applications/Blender.app/Contents/MacOS/Blender -b -P riders/make.py -- riders
 ```
 
-- The page poses them: `aim()` turns bones toward points worked out on the bike, `joint()` finds knees and elbows. The kit is drawn over the skin by `kitted()`: `make.py` gives each body vertex a `_KIT` attribute (metres inside the jersey's and the shorts' hems), and the shader cuts at 0 and lays the chosen jersey's pattern on the standing body.
+- The page poses them: `aim()` turns bones toward points worked out on the bike, `joint()` finds knees and elbows, `bend()` curls the fingers over the hoods. The kit is drawn over the skin by `kitted()`: `make.py` gives each body vertex a `_KIT` attribute (metres inside the jersey's and the shorts' hems), and the shader cuts at 0 and lays the chosen jersey's pattern on the standing body.
 
 ## This repo is public and live
 
