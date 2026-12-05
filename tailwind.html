@@ -1,0 +1,1126 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tailwind</title>
+<!-- Serve over localhost (Web Bluetooth needs a secure context): python3 -m http.server 8777
+     Ride together: everyone opens the same address ending in ?ride=<name of the ride> and types their own name.
+     The first one in is the admin: everyone waits at the start until the admin's countdown ends
+     Climb a mountain pass instead of the countryside: add scenery=mountain to the address -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe7fb; font: 16px system-ui, sans-serif; }
+  canvas { display: block; cursor: grab; }
+  #hud { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 32px;
+         margin: 0; padding: 10px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; }
+  #hud div { text-align: center; }
+  #hud dt { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
+  #hud dd { margin: 0; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #hud dd small { font-size: 16px; opacity: .75; }
+  #riders { position: fixed; top: 16px; right: 16px; margin: 0; padding: 10px 18px 10px 40px; border-radius: 14px;
+            background: rgb(15 23 42 / .8); color: #fff; font-variant-numeric: tabular-nums; line-height: 1.6; }
+  #bar { position: fixed; bottom: 16px; left: 16px; display: flex; gap: 12px; align-items: center; color: #0f172a; }
+  button { font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: 10px;
+           background: #0f172a; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  select, input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 0; }
+  input { width: 7em; }
+  #lobby { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; width: max-content; max-width: 90vw;
+           gap: 10px; padding: 14px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; font-size: 20px; text-align: center; }
+  #lobby[hidden], #count:empty { display: none; }
+  #count { font-size: 128px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #lobby button { background: #fff; color: #0f172a; }
+  #chat { position: fixed; left: 16px; bottom: 88px; width: min(320px, 30vw); box-sizing: border-box; padding: 10px 14px;
+          border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; font-size: 14px; line-height: 1.5;
+          pointer-events: none; } /* a drag that starts on the chat still turns the view */
+  #lines { display: flex; flex-direction: column; justify-content: flex-end; max-height: 30vh; overflow: hidden;
+           margin: 0; padding: 0; list-style: none; } /* newest at the bottom, older lines leave at the top */
+  #lines li { flex: none; overflow-wrap: anywhere; }
+  #say { width: 100%; box-sizing: border-box; margin-top: 6px; pointer-events: auto; }
+  #chat small { opacity: .75; }
+  #say:not([hidden]) + small { display: none; }
+</style>
+<dl id="hud">
+  <div><dt>Power</dt><dd id="power">0</dd></div>
+  <div><dt>Cadence</dt><dd id="cadence">0</dd></div>
+  <div><dt>km/h</dt><dd id="speed">0</dd></div>
+  <div><dt>km</dt><dd id="km">0.00</dd></div>
+  <div><dt>Grade % (hill + Click)</dt><dd><span id="grade">0.0</span> <small id="gear">+0.0</small></dd></div>
+</dl>
+<ol id="riders" hidden></ol>
+<div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
+  <span id="starter" hidden><select id="lead" aria-label="Countdown"><option value="10">10 s<option value="20">20 s<option value="30">30 s
+    <option value="60">60 s<option value="120">2 min<option value="180">3 min<option value="240">4 min<option value="300">5 min</select>
+    <button id="start">Start countdown</button></span>
+  <button id="override" hidden>Override: start now</button></div>
+<div id="chat" hidden><ol id="lines" aria-live="polite"></ol>
+  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden><small>/ chat · T hides it</small></div>
+<div id="bar"><button id="connect">Connect KICKR</button><button id="click">Connect Click</button>
+  <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
+  <input id="name" placeholder="Your name" maxlength="20" aria-label="Your name">
+  <span id="status" role="status">Demo ride</span><span id="room"></span>
+  <span>A / D steer · W / S demo speed · drag to look around</span></div>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+
+const live = { power: 180, cadence: 85, speed: 30 }; // demo values until the trainer connects
+const query = new URLSearchParams(location.search), MOUNTAIN = query.get("scenery") === "mountain";
+
+// FTMS Indoor Bike Data (0x2AD2): flag bits say which fields follow, in this order.
+function parseBikeData(dv) {
+  const flags = dv.getUint16(0, true), out = {};
+  let i = 2;
+  if (!(flags & 1)) { out.speed = dv.getUint16(i, true) / 100; i += 2; }
+  if (flags & 2) i += 2; // average speed
+  if (flags & 4) { out.cadence = dv.getUint16(i, true) / 2; i += 2; }
+  if (flags & 8) i += 2; // average cadence
+  if (flags & 16) i += 3; // total distance
+  if (flags & 32) i += 2; // resistance level
+  if (flags & 64) out.power = dv.getInt16(i, true);
+  return out;
+}
+console.assert(JSON.stringify(parseBikeData(new DataView(Uint8Array.of(0x44, 0, 0xb8, 0x0b, 0xaa, 0, 0xb4, 0).buffer)))
+  === '{"speed":30,"cadence":85,"power":180}', "parseBikeData self-check");
+
+// Top-level protobuf varint fields as {number: value}; other field types are skipped.
+function varintFields(b) {
+  const out = {};
+  let i = 0;
+  const varint = () => {
+    let value = 0, shift = 0;
+    do {
+      value += (b[i] & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (b[i++] & 0x80);
+    return value;
+  };
+  while (i < b.length) {
+    const key = varint();
+    if ((key & 7) === 0) out[key >> 3] = varint();
+    else if ((key & 7) === 2) {
+      const size = varint();
+      i += size;
+    } else break;
+  }
+  return out;
+}
+// Shift buttons a Zwift Click message reports as held ("+" harder, "-" easier), or null if it isn't a button message.
+function held(msg) {
+  if (msg[0] !== 0x37 && msg[0] !== 0x23) return null;
+  const f = varintFields(msg.subarray(1));
+  if (msg[0] === 0x37) return [["+", 1], ["-", 2]].filter(([, n]) => f[n] === 0).map(([b]) => b); // Click v1: 0 = pressed
+  const bits = f[1] ?? 0xffffffff; // Click v2 / Ride: active-low bitmap, left shifters = easier
+  return [["+", 0x3000], ["-", 0x0300]].filter(([, mask]) => (bits & mask) !== mask).map(([b]) => b);
+}
+// FTMS 0x11 indoor bike simulation: wind 0 m/s, grade in 0.01 %, rolling 0.0040, wind drag 0.51 kg/m.
+function simCommand(grade) {
+  const dv = new DataView(Uint8Array.of(0x11, 0, 0, 0, 0, 40, 51).buffer);
+  dv.setInt16(3, Math.round(grade * 100), true);
+  return dv;
+}
+const hex = (text) => Uint8Array.from(text.match(/../g), (pair) => parseInt(pair, 16));
+const toHex = (dv) => [...new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)].map((n) => n.toString(16).padStart(2, "0")).join("");
+for (const [msg, want] of [["3708001001", "+"], ["3708011000", "-"], ["3708011001", ""], ["2308ffffffff0f", ""],
+  ["2308ffdfffff0f", "+"], ["2308fffdffff0f", "-"], ["15", "null"]])
+  console.assert(String(held(hex(msg))) === want, "held self-check", msg);
+console.assert(toHex(simCommand(-1.5)) === "1100006aff2833", "simCommand self-check");
+
+const scene = new THREE.Scene();
+const HAZE = 0xcfe7fb; // the sky at the horizon, and what distance fades to
+scene.background = new THREE.Color(HAZE);
+scene.fog = new THREE.Fog(HAZE, 120, 800); // gone by LOOP/2, where scenery stops being filled in
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 2000);
+camera.position.set(0, 2.7, 3.4); // straight behind the rider, looking down over the helmet
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.append(renderer.domElement);
+// Drag to turn the camera around the rider, scroll or pinch to zoom.
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.7, 0); // aim over the helmet so the horizon stays in view
+controls.enablePan = false; // the rider stays centered
+controls.minDistance = 2;
+controls.maxDistance = 12;
+controls.maxPolarAngle = Math.PI / 2 - 0.03; // stay above the road
+controls.update();
+const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+sun.position.set(5, 8, -1.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -2.5, right: 2.5, top: 2.5, bottom: -2.5, near: 1, far: 20 });
+scene.add(new THREE.HemisphereLight(0xffffff, 0x5b8a47, 1.5), sun);
+
+const mat = (color, roughness = 0.75) => new THREE.MeshStandardMaterial({ color, roughness });
+const v = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+const UP = v(0, 1), AHEAD = v(0, 0, -1);
+const clamp = THREE.MathUtils.clamp, ramp = THREE.MathUtils.smoothstep;
+const add = (parent, geometry, color, len = 1) => {
+  const m = new THREE.Mesh(geometry, mat(color));
+  m.userData.len = len;
+  parent.add(m);
+  return m;
+};
+// Bike tube: a straight cylinder, base at the origin, pointing up.
+const tube = (parent, color, r0, r1 = r0) =>
+  add(parent, new THREE.CylinderGeometry(r1, r0, 1, 16).translate(0, 0.5, 0), color);
+// Body part: a round-ended shape that tapers from r0 to r1 and swells by `belly` in between.
+function limb(parent, color, len, r0, r1, belly = 0) {
+  const pts = [];
+  for (let i = 0; i <= 8; i++) pts.push(new THREE.Vector2(r0 * Math.sin((i / 16) * Math.PI), -r0 * Math.cos((i / 16) * Math.PI)));
+  for (let i = 1; i < 12; i++) pts.push(new THREE.Vector2(r0 + ((r1 - r0) * i) / 12 + belly * Math.sin((Math.PI * i) / 12), (len * i) / 12));
+  for (let i = 0; i <= 8; i++) pts.push(new THREE.Vector2(r1 * Math.cos((i / 16) * Math.PI), len + r1 * Math.sin((i / 16) * Math.PI)));
+  return add(parent, new THREE.LatheGeometry(pts, 24), color, len);
+}
+const ball = (parent, color, at, sx, sy = sx, sz = sx) => {
+  const m = add(parent, new THREE.SphereGeometry(1, 24, 16), color);
+  m.position.copy(at);
+  m.scale.set(sx, sy, sz);
+  return m;
+};
+// Stand a tube or limb on point a, aimed at point b.
+function place(m, a, b) {
+  const d = b.clone().sub(a);
+  m.position.copy(a);
+  m.scale.y = d.length() / m.userData.len;
+  m.quaternion.setFromUnitVectors(UP, d.normalize());
+  return m;
+}
+// Knee or elbow: the middle joint of a two-bone chain from a to b, bending to one side of the bike's side-on plane.
+function joint(a, b, l1, l2, side) {
+  const d = Math.min(a.distanceTo(b), l1 + l2 - 1e-3);
+  const dir = Math.atan2(b.y - a.y, b.x - a.x) + side * Math.acos((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d));
+  return v(a.x + l1 * Math.cos(dir), a.y + l1 * Math.sin(dir), (a.z + b.z) / 2);
+}
+
+// Bike is modelled in a side-on plane (x forward, y up, z sideways), then turned to ride into the screen.
+const REAR = v(-0.5, 0.34), FRONT = v(0.5, 0.34), BB = v(-0.08, 0.28), CLUSTER = v(-0.22, 0.8), SADDLE = v(-0.255, 0.925);
+const HEAD_TOP = v(0.31, 0.84), HEAD_BOTTOM = v(0.35, 0.72), BAR = v(0.42, 0.9);
+const HIP = v(-0.25, 0.97), SHOULDER = v(0.15, 1.37), HEAD = v(0.3, 1.55);
+const CRANK = 0.17, THIGH = 0.4, SHIN = 0.41, UPPER_ARM = 0.3, FOREARM = 0.28;
+const FRAME = 0xe11d48, DARK = 0x1e293b, METAL = 0xb6c2d1, SKIN = 0xe8b58f, KIT = 0x0d9488;
+const z = (p, dz) => v(p.x, p.y, dz);
+
+// One rider on a bike: this page's own, and one more for each other rider in the ride. `kit` is the jersey colour.
+function makeRider(kit = KIT) {
+  const bike = new THREE.Group();
+  bike.rotation.order = "YZX"; // lean (x) first, then pitch (z), then heading (y)
+  bike.rotation.y = Math.PI / 2;
+  // Two frames share the rider and drivetrain: round tubes, or deep flat-sided aero tubes on deep rims.
+  const wheels = [];
+  function buildBike(aero) {
+    const g = new THREE.Group(), paint = aero ? 0x1d4ed8 : FRAME;
+    // Round frames use radius r tapering to r1. Aero tubes are blades: `deep` in the side view, `wide` across.
+    const part = (a, b, color, r, r1, deep, wide = 0.012) => {
+      const m = place(aero ? tube(g, color, 1) : tube(g, color, r, r1), a, b);
+      if (aero) m.scale.set(deep, m.scale.y, wide);
+    };
+    const stays = aero ? BB.clone().lerp(CLUSTER, 0.6) : CLUSTER; // aero seatstays join lower down
+    part(BB, CLUSTER, paint, 0.02, 0.017, 0.03);
+    part(BB, HEAD_BOTTOM, paint, 0.024, 0.02, 0.036);
+    part(CLUSTER, HEAD_TOP, paint, 0.017, 0.017, 0.015, 0.024); // the top tube lies flat instead
+    part(HEAD_BOTTOM, HEAD_TOP, paint, 0.022, 0.022, 0.036, 0.016);
+    part(CLUSTER, SADDLE, DARK, 0.013, 0.013, 0.024, 0.008);
+    part(HEAD_TOP, BAR, DARK, 0.015, 0.015, 0.012, 0.02);
+    for (const s of [1, -1]) {
+      part(z(BB, s * 0.02), z(REAR, s * 0.06), paint, 0.012, 0.009, 0.017, 0.007);
+      part(z(stays, s * 0.015), z(REAR, s * 0.06), paint, 0.01, 0.008, 0.012, 0.006);
+      part(z(HEAD_BOTTOM, s * 0.03), z(FRONT, s * 0.05), paint, 0.015, 0.009, 0.026, 0.007);
+    }
+    if (aero) add(g, new THREE.BoxGeometry(0.045, 0.012, 0.36), DARK).position.copy(BAR); // flat bar top
+    const spokes = aero ? 6 : 10;
+    for (const p of [REAR, FRONT]) {
+      const w = new THREE.Group();
+      add(w, new THREE.TorusGeometry(0.325, 0.016, 10, 48), 0x111827);
+      if (aero) {
+        // deep carbon rim: a V-shaped section spun around the axle
+        const section = [[0.262, 0], [0.312, 0.012], [0.312, -0.012], [0.262, 0]].map(([r, y]) => new THREE.Vector2(r, y));
+        add(w, new THREE.LatheGeometry(section, 64).rotateX(Math.PI / 2), 0x273244).material.side = THREE.DoubleSide;
+      } else add(w, new THREE.TorusGeometry(0.3, 0.014, 8, 48), METAL).scale.z = 0.7;
+      for (let i = 0; i < spokes; i++)
+        add(w, new THREE.CylinderGeometry(0.0015, 0.0015, 0.6, 4), METAL).rotation.z = (i * Math.PI) / spokes;
+      add(w, new THREE.CylinderGeometry(0.02, 0.02, 0.1, 12).rotateX(Math.PI / 2), METAL);
+      w.position.copy(p);
+      g.add(w);
+      wheels.push(w);
+    }
+    bike.add(g);
+    return g;
+  }
+  const frames = { generic: buildBike(false), aero: buildBike(true) };
+  for (const s of [1, -1]) place(limb(bike, DARK, 0.06, 0.017, 0.014), v(0.5, 0.895, s * 0.2), v(0.535, 0.945, s * 0.2)); // brake hoods
+  ball(bike, DARK, v(SADDLE.x, SADDLE.y + 0.012), 0.14, 0.022, 0.065);
+  const drop = [[0.42, 0.9, 0.17], [0.47, 0.9, 0.2], [0.52, 0.885, 0.2], [0.535, 0.83, 0.2], [0.5, 0.775, 0.2], [0.43, 0.77, 0.2]];
+  const barLine = [...drop.map(([x, y, w]) => v(x, y, -w)).reverse(), ...drop.map((p) => v(...p))];
+  add(bike, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(barLine), 80, 0.011, 8), DARK);
+
+  const disc = (parent, r, at) => add(parent, new THREE.CylinderGeometry(r, r, 0.006, 32).rotateX(Math.PI / 2), METAL).position.copy(at);
+  const crank = new THREE.Group();
+  crank.position.copy(BB);
+  bike.add(crank);
+  disc(crank, 0.09, v(0, 0, 0.05));
+  disc(bike, 0.035, z(REAR, 0.05));
+  for (const s of [1, -1]) {
+    place(tube(crank, DARK, 0.014, 0.01), v(0, 0, s * 0.075), v(s * CRANK, 0, s * 0.075));
+    place(tube(bike, DARK, 0.004), v(REAR.x, REAR.y + s * 0.035, 0.05), v(BB.x, BB.y + s * 0.09, 0.05)); // chain
+  }
+
+  const WAIST = HIP.clone().lerp(SHOULDER, 0.18); // start inside the shorts so the jersey's round end stays hidden
+  const torso = place(limb(bike, kit, WAIST.distanceTo(SHOULDER), 0.12, 0.125, 0.025), WAIST, SHOULDER);
+  torso.scale.x = 0.78; // flatter front to back
+  torso.scale.z = 1.18; // broader across the shoulders
+  ball(bike, DARK, v(HIP.x + 0.01, HIP.y + 0.02), 0.14, 0.125, 0.16); // shorts over the hips
+  place(limb(bike, SKIN, 0.12, 0.045, 0.04), v(0.19, 1.41), HEAD);
+  ball(bike, SKIN, HEAD, 0.092, 0.105, 0.088);
+  const helmet = add(bike, new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), 0xf8fafc);
+  helmet.position.set(HEAD.x - 0.012, HEAD.y + 0.012, 0);
+  helmet.scale.set(0.135, 0.115, 0.105);
+  helmet.rotation.z = -0.3;
+  add(bike, new THREE.BoxGeometry(0.03, 0.034, 0.15), 0x0f172a).position.set(HEAD.x + 0.078, HEAD.y + 0.004, 0); // glasses
+  for (const s of [1, -1]) {
+    const shoulder = z(v(SHOULDER.x, SHOULDER.y - 0.01), s * 0.17), hand = v(0.515, 0.94, s * 0.2);
+    const elbow = joint(shoulder, hand, UPPER_ARM, FOREARM, -1);
+    place(limb(bike, SKIN, UPPER_ARM, 0.042, 0.035, 0.004), shoulder, elbow);
+    place(limb(bike, kit, 0.15, 0.052, 0.044), shoulder, elbow).scale.y = 1; // sleeve
+    place(limb(bike, SKIN, FOREARM, 0.036, 0.026, 0.004), elbow, hand);
+    ball(bike, DARK, hand, 0.04, 0.03, 0.036); // glove
+  }
+  const legs = [1, -1].map((side) => ({
+    side,
+    thigh: limb(bike, DARK, THIGH, 0.078, 0.052, 0.008),
+    shin: limb(bike, SKIN, SHIN, 0.05, 0.03, 0.014),
+    shoe: ball(bike, 0xf8fafc, v(0, 0), 0.13, 0.042, 0.048),
+    pedal: add(bike, new THREE.BoxGeometry(0.09, 0.014, 0.07), DARK),
+  }));
+
+  function pose(angle) {
+    crank.rotation.z = angle;
+    for (const { side, thigh, shin, shoe, pedal } of legs) {
+      const a = angle + (side > 0 ? 0 : Math.PI), w = side * 0.11;
+      const axle = v(BB.x + CRANK * Math.cos(a), BB.y + CRANK * Math.sin(a), w);
+      const hip = z(HIP, w), ankle = v(axle.x - 0.07, axle.y + 0.1, w); // ball of the foot sits on the pedal
+      const knee = joint(hip, ankle, THIGH, SHIN, 1);
+      place(thigh, hip, knee);
+      place(shin, knee, ankle);
+      pedal.position.copy(axle);
+      shoe.position.set(axle.x - 0.005, axle.y + 0.042, w);
+      shoe.rotation.z = -0.12;
+    }
+  }
+  bike.traverse((o) => (o.castShadow = true));
+  return { bike, frames, wheels, pose };
+}
+const { bike, frames, wheels, pose } = makeRider();
+scene.add(bike);
+
+// Scenery: the rider stays at the origin and the world moves under the bike, turned so the road there points into the screen.
+const world = new THREE.Group();
+scene.add(world);
+// The route is two sums of sine waves [metres, wavelength, shift] over s, the distance ridden along world -z:
+// BENDS is the road's sideways position, HILLS its height. The wavelengths share no small multiple, so a ride never repeats.
+const BENDS = [[28, 613, 0], [11, 251, 60]], HILLS = [[6, 1103, 0], [2, 337, 100], [0.5, 131, 30]];
+const wave = (terms, s) => terms.reduce((sum, [amp, len, at]) => sum + amp * Math.sin((2 * Math.PI * (s - at)) / len), 0);
+const rate = (terms, s) => // d(wave)/ds: sideways drift, or climb, per metre
+  terms.reduce((sum, [amp, len, at]) => sum + ((2 * Math.PI * amp) / len) * Math.cos((2 * Math.PI * (s - at)) / len), 0);
+// Ground height: level across the road, rolling more the further from it, and rising into hillsides beyond 60 m:
+// the road runs along a valley.
+const land = (x, s) => {
+  if (MOUNTAIN) return flank(x, s);
+  const off = Math.abs(x - wave(BENDS, s)), ease = ramp;
+  return wave(HILLS, s) + ease(off, 7, 60) * (3 * Math.sin(x / 31) * Math.sin(s / 43) + 1.5 * Math.sin(x / 13 + 2) * Math.sin(s / 19))
+    + ease(off, 60, 700) * (70 + 45 * Math.sin(s / 260 + x / 330) + 25 * Math.sin(s / 97 - x / 141) + 9 * Math.sin(s / 37 + x / 53));
+};
+console.assert(Math.abs(rate(HILLS, 50) - (wave(HILLS, 50.01) - wave(HILLS, 49.99)) / 0.02) < 1e-6, "rate self-check");
+console.assert(MOUNTAIN || (land(wave(BENDS, 70) + 3, 70) === wave(HILLS, 70) && land(90, 70) !== wave(HILLS, 70)), "land self-check");
+
+// Scenery is worked out from route distance alone, through `hash`, so it never repeats and every rider sees the same.
+const hash = (a, b = 0) => { // 0..1 from two whole numbers
+  let h = Math.imul(a | 0, 0x9e3779b1) ^ Math.imul((b | 0) + 0x632be5ab, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+  return ((h ^ (h >>> 15)) >>> 0) / 2 ** 32;
+};
+const drift = (x, seed) => { // hash, smoothed between whole numbers: slow change along the route
+  const i = Math.floor(x), t = (x - i) ** 2 * (3 - 2 * (x - i));
+  return hash(i, seed) * (1 - t) + hash(i + 1, seed) * t;
+};
+console.assert(hash(7, 3) === hash(7, 3) && hash(7, 3) !== hash(3, 7) && hash(-7, 3) >= 0 && hash(-7, 3) < 1, "hash self-check");
+
+// The mountain road (scenery=mountain) is a table over s, built one pass at a time as the ride reaches it: a valley, a
+// climb in legs lying nearly across the slope and joined by hairpins, a level top, and the same down the far side.
+// A leg turns back only as far as PEAK (79 degrees) from straight up the slope, so a hairpin is 158 degrees, not 180, and
+// the road is still one sideways position for every s: that is what the ground sheet, scatter and stand() are built on.
+// A hairpin is tightest (TIGHT m) where it points up the slope and eases out toward the legs, because things beside the
+// road are offset along x, and that only keeps the road its own width where it bends gently at a steep heading.
+const DS = 0.5, PEAK = 1.38, TIGHT = 7, CLIMB = ["mountain", DS, PEAK, TIGHT]; // CLIMB is this road's name among riders
+const ROAD = { x: [0], h: [0], y: [0], g: [0], u: [0], sum: [0] }; // every DS of s: sideways, heading, height, grade, metres of road, heights added up
+let passes = 0;
+function build() {
+  const r = (k) => hash(passes, 200 + k), DU = 0.1, start = r(1) < 0.5 ? 1 : -1, hairpin = (h) => Math.cos(h) ** 2 / TIGHT;
+  let x = ROAD.x.at(-1), h = ROAD.h.at(-1), y = ROAD.y.at(-1), g = ROAD.g.at(-1), u = ROAD.u.at(-1), s = (ROAD.x.length - 1) * DS, next = s + DS;
+  // Ride on until done(), turning toward heading aim() by at most turn(h) radians a metre, the grade easing toward grade().
+  const go = (aim, turn, grade, done) => {
+    while (!done()) {
+      h += clamp(aim() - h, -turn(h) * DU, turn(h) * DU);
+      g += ((grade() - g) * DU) / 30;
+      x += Math.sin(h) * DU;
+      s += Math.cos(h) * DU;
+      y += g * DU;
+      u += DU;
+      for (; s >= next; next += DS) {
+        ROAD.sum.push(ROAD.sum.at(-1) + y * DS);
+        for (const [list, value] of [[ROAD.x, x], [ROAD.h, h], [ROAD.y, y], [ROAD.g, g], [ROAD.u, u]]) list.push(value);
+      }
+    }
+  };
+  // Gentle bends for `far` m of road, drawn back to the middle of the valley or the top.
+  const wander = (far, end = u + far) => go(() => clamp(0.3 * Math.sin(u / 170 + r(0) * 6) - x / 300, -0.5, 0.5), () => 1 / 60, () => 0, () => u > end);
+  // One leg across the slope and the hairpin into it; legs get shorter higher up. The grade eases off through the hairpin.
+  const leg = (i, sign, base) => {
+    const dir = i % 2 ? -start : start, reach = 130 - 0.3 * (y - base) + 30 * r(10 + i), grade = sign * (0.07 + 0.015 * r(40 + i));
+    const level = () => sign < 0 && y < base + 2; // back down at the valley floor: every pass starts from the same height
+    go(() => dir * PEAK, hairpin, () => (level() ? 0 : Math.abs(h - dir * PEAK) > 0.2 ? 0.55 : 1) * grade, () => dir * x > reach);
+  };
+  const base = y, legs = 11 + Math.floor(r(2) * 5);
+  wander(900 + 600 * r(3));
+  for (let i = 0; i < legs; i++) leg(i, 1, base);
+  go(() => 0, hairpin, () => 0, () => Math.abs(h) < 0.05);
+  wander(400 + 400 * r(4));
+  for (let i = 0; y > base + 5; i++) leg(i, -1, base);
+  go(() => 0, hairpin, () => 0, () => Math.abs(h) < 0.05);
+  passes++;
+}
+const look = (list, s) => { // the table's value at s; before the start the road runs straight and level
+  const f = Math.max(0, s / DS), i = Math.floor(f);
+  while (f + 3000 > ROAD.x.length) build();
+  return list[i] + (list[i + 1] - list[i]) * (f - i);
+};
+// The route: the road's sideways position and height at s, and how fast each changes per metre of s.
+const roadX = MOUNTAIN ? (s) => look(ROAD.x, s) : (s) => wave(BENDS, s);
+const roadDX = MOUNTAIN ? (s) => Math.tan(look(ROAD.h, s)) : (s) => rate(BENDS, s);
+const roadY = MOUNTAIN ? (s) => look(ROAD.y, s) : (s) => wave(HILLS, s);
+const roadDY = MOUNTAIN ? (s) => look(ROAD.g, s) * Math.hypot(1, roadDX(s)) : (s) => rate(HILLS, s);
+const dist = MOUNTAIN ? (s) => look(ROAD.u, s) + Math.min(s, 0) : (s) => s; // metres of road from the start
+const stretch = MOUNTAIN ? (s) => Math.hypot(1, roadDX(s)) : () => 1; // metres of road per metre of s, for other riders' speed
+const steep = (s) => Math.abs(roadDX(s)) > 0.7; // on a leg across the slope, where things lined up along s would stretch along the road
+// Mountain ground: the slope takes the road's height averaged over 60 m of s, so legs lie on it and hairpins are cut
+// into it; peaks rise either side of the hairpins. Near the road it is the road's own height, level across: on a leg
+// a point beside the road at this s is nearest the road further along it, off * sin(heading) of s away.
+const flank = (x, s) => {
+  const dx = roadDX(s), wide = Math.hypot(1, dx), off = (x - roadX(s)) / wide, far = Math.abs(off);
+  const level = roadY(s + (clamp(off, -9, 9) * dx) / wide);
+  const ground = (look(ROAD.sum, s + 30) - look(ROAD.sum, s - 30)) / 60
+    + ramp(far, 8, 40) * (5 * Math.sin(x / 37) * Math.sin(s / 29) + 2 * Math.sin(x / 19 + 1) * Math.sin(s / 13))
+    + ramp(Math.abs(x), 220, 900) * (380 + 120 * Math.sin(s / 410 + x / 290) + 50 * Math.sin(s / 130 - x / 170));
+  return level + (ground - level) * ramp(far, 7, 22);
+};
+// Is (x, s) at least m from the road? On the mountain another leg can pass close to a spot that is far along its own row.
+const clear = (x, s, m) => {
+  for (let t = s - m; t <= s + m; t += DS) if (Math.hypot(x - roadX(t), s - t) < m) return false;
+  return true;
+};
+// Fields are FIELD m long; each side of the road has one crop near it and another further off. `wood` is where trees crowd in.
+const FIELD = 96, CROPS = [0x6aa84f, 0x7fb858, 0x5c9a45, 0xd8c460, 0xe6d43c, 0x8a6a43, 0xa9c466], PASTURE = 3; // the first PASTURE are grass
+const crop = (s, side, far) => Math.floor(hash(Math.floor(s / FIELD) * 4 + (side > 0 ? 2 : 0) + (far ? 1 : 0), 11) * CROPS.length);
+const wood = (s, side) => drift(s / 140, side > 0 ? 21 : 22) > 0.56;
+
+// Road and ground are one sheet: rows of vertices across the route, each row centred on the road, with a column doubled
+// where a colour must end sharply (tarmac, verge, near field). It is laid again around the rider as they move on.
+// Rows are CELL m apart near the rider and wider beyond; each snaps to a multiple of its own spacing, so far ground
+// does not slide when the sheet is laid again.
+const LOOP = 1600, CELL = 2, HALF = 3.5; // scenery reaches LOOP/2 ahead and behind, where the fog ends
+const REACH = [[0, CELL]];
+for (const [to, step] of [[120, CELL], [408, 8], [792, 32]]) while (REACH.at(-1)[0] < to) REACH.push([REACH.at(-1)[0] + step, step]);
+const ROWS = [...REACH.slice(1).map(([d, step]) => [-d, step]).reverse(), ...REACH]; // [metres behind the rider, spacing]
+const SIDE = [HALF, HALF, 7, 7, 12, 20, 30, 42, 60, 60, 80, 110, 150, 220, 290, 380, 490, 620, 780, 980], COLS = [...SIDE.map((o) => -o).reverse(), ...SIDE];
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, COLS.length - 1, ROWS.length - 1), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+ground.geometry.setAttribute("color", new THREE.Float32BufferAttribute(ROWS.length * COLS.length * 3, 3));
+ground.receiveShadow = true;
+ground.frustumCulled = false; // its bounds move every time it is laid
+world.add(ground);
+const GRID = [-200, -140, -90, -45, 0, 45, 90, 140, 200, 280, 380, 500, 650, 820, 1000]; // one for each column beyond 12 m
+const TONE = new THREE.Color(), GRASS = new THREE.Color(0x4d8a41), ROCK = new THREE.Color(0x8b8f86), SCRUB = new THREE.Color(0x8a8f55), SNOW = new THREE.Color(0xf1f4f8), HIGH = new THREE.Color();
+function lay(row) {
+  const at = ground.geometry.attributes.position, tone = ground.geometry.attributes.color;
+  ground.position.z = -row * CELL; // rows are stored relative to this, so they stay precise far into a ride
+  ROWS.forEach(([d, step], r) => {
+    const s = Math.round((row * CELL - d) / step) * step, mid = roadX(s);
+    const wide = Math.hypot(1, roadDX(s)); // a road crossed at an angle is wider along x
+    COLS.forEach((o, c) => {
+      const i = r * COLS.length + c, k = c < SIDE.length ? SIDE.length - 1 - c : c - SIDE.length; // k counts columns out from the road
+      // On the mountain the columns beyond 12 m stand on fixed lines, GRID m from the mountain's middle, and only step aside
+      // for the road: measured from a road that crosses the rows at a slant they would not line up, and the slope would pleat.
+      const x = MOUNTAIN && k > 4 ? Math.sign(o) * Math.max(GRID[k - 5], Math.sign(o) * mid + 12.5 * wide) : mid + o * wide, y = land(x, s);
+      at.setXYZ(i, x, y, row * CELL - s);
+      if (!k) TONE.set(0x475569); // tarmac
+      else if (k < 3) TONE.set(0x5f9f48); // verge
+      else if (MOUNTAIN ? Math.abs(x) < 210 : k < 13) TONE.set(wood(s, o) ? 0x3f7a35 : CROPS[crop(s, o, k > 8)]); // woodland floor, or the near or far field
+      else TONE.lerpColors(GRASS, ROCK, ramp(y - roadY(s), 60, 130)); // hillside, bare higher up
+      if (MOUNTAIN && k) { // farmland gives way to scrub, then rock, with snow lying in patches near the top
+        HIGH.lerpColors(SCRUB, ROCK, ramp(y, 150, 260));
+        HIGH.lerp(SNOW, ramp((1 - ramp(Math.abs(x), 250, 500)) * Math.sin(x / 41 + 2 * Math.sin(s / 53)) * Math.sin(s / 29 + x / 67) - 1.05 + 1.3 * ramp(y, 170, 330), 0, 0.25));
+        TONE.lerp(HIGH, ramp(y, 40, 150));
+      }
+      if (k > 2) TONE.multiplyScalar(0.93 + 0.14 * (MOUNTAIN && k > 4 ? 0.5 + 0.5 * Math.sin(x / 31 + 2 * Math.sin(s / 23)) * Math.sin(s / 17 + x / 47) : hash(s / 2, c))); // fixed lines are too far apart for speckle
+      tone.setXYZ(i, TONE.r, TONE.g, TONE.b);
+    });
+  });
+  at.needsUpdate = tone.needsUpdate = true;
+  ground.geometry.computeVertexNormals();
+}
+lay(37);
+console.assert(ROWS.every((_, r) => !r || ground.geometry.attributes.position.getZ(r * COLS.length) > ground.geometry.attributes.position.getZ((r - 1) * COLS.length)),
+  "lay self-check: rows must not cross");
+
+// Things beside the road: one draw call per kind, drawn wherever a rule puts them. A slot is `span` m of route holding
+// up to `per` things; rule(g, j) says where thing j of slot g stands, as { s, off, lift, yaw, scale, tall, tint }, with
+// aim: [s, off, lift] to stretch it to a second spot, or returns nothing to leave it out. Slots are filled LOOP/2 either side of the rider.
+const flat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+const M = new THREE.Matrix4(), P = v(0, 0), T = v(0, 0), S = v(1, 1, 1), Q = new THREE.Quaternion(), E = new THREE.Euler(), C = new THREE.Color();
+const shade = (geo, tint) => { // tint(i, positions) gives vertex i its colour
+  const at = geo.attributes.position;
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(Array.from({ length: at.count }, (_, i) => tint(i, at).toArray()).flat(), 3));
+  return geo;
+};
+const paint = (hex, geo) => shade(geo, () => C.set(hex));
+const kit = (...parts) => mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g)));
+const spot = (s, off, lift = 0, out = P) => {
+  const x = roadX(s) + off * Math.hypot(1, roadDX(s));
+  return out.set(x, land(x, s) + lift, -s);
+};
+const fills = [];
+function scatter(geo, span, per, rule, wild = false) {
+  const n = Math.ceil(LOOP / span), mesh = new THREE.InstancedMesh(geo, flat, n * per);
+  let mid;
+  mesh.setColorAt(0, C.set(0xffffff)); // makes the tint buffer before the first draw
+  mesh.frustumCulled = false; // its things move on with the rider
+  world.add(mesh);
+  fills.push(() => {
+    const here = Math.round(ridden / span);
+    if (here === mid) return;
+    mid = here;
+    mesh.position.z = -mid * span; // things are stored relative to this, so they stay precise far into a ride
+    mesh.count = 0;
+    for (let g = mid - (n >> 1); g < mid - (n >> 1) + n; g++) for (let j = 0; j < per; j++) {
+      const o = rule(g, j);
+      if (!o) continue;
+      spot(o.s, o.off, o.lift);
+      // On the mountain farmland thins out with height (`wild` things do not), and nothing stands on a leg above or below.
+      if (MOUNTAIN && ((!wild && rnd(g, j, 99) > 1 - ramp(P.y, 30, 110)) || !clear(P.x, -P.z, Math.min(Math.abs(o.off) - 0.5, 10)))) continue;
+      S.setScalar(o.scale ?? 1);
+      S.y *= o.tall ?? 1;
+      if (o.aim) {
+        S.z = spot(...o.aim, T).distanceTo(P);
+        Q.setFromUnitVectors(AHEAD, T.sub(P).normalize());
+      } else Q.setFromEuler(E.set(0, o.yaw ?? 0, 0));
+      P.z += mid * span;
+      mesh.setMatrixAt(mesh.count, M.compose(P, Q, S));
+      mesh.setColorAt(mesh.count++, C.setRGB(...(o.tint ?? [1, 1, 1])));
+    }
+    mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+  });
+  return mesh;
+}
+const rnd = (g, j, k) => hash(g * 64 + j, k);
+const along = (s) => -Math.atan(roadDX(s)); // the yaw that lines a thing up with the road
+const cyl = (top, foot, h) => new THREE.CylinderGeometry(top, foot, h, 6).translate(0, h / 2, 0);
+const box = (w, h, d, y = 0) => new THREE.BoxGeometry(w, h, d).translate(0, y + h / 2, 0);
+const rod = (w, h) => new THREE.BoxGeometry(w, h, 1).translate(0, 0, -0.5); // 1 m long, pointing ahead: for things with an aim
+const cone = (r, h, y) => new THREE.ConeGeometry(r, h, 7).translate(0, y + h / 2, 0);
+const blob = (r, x, y, z) => new THREE.IcosahedronGeometry(r, 1).translate(x, y, z);
+
+scatter(paint(0xf8fafc, rod(0.14, 0.01)), 5, 1, (g) => !MOUNTAIN && { s: g * 5 - 1, off: 0, lift: 0.02, aim: [g * 5 + 1, 0, 0.02] }); // lane dashes: a mountain road has no centre line
+const tree = (pines) => (g, j) => {
+  const side = rnd(g, j, 1) < 0.5 ? -1 : 1, s = (g + rnd(g, j, 2)) * 10, dense = wood(s, side);
+  if (!dense && rnd(g, j, 3) > 0.1) return; // open country keeps the odd lone tree
+  if (((drift(s / 300, 30 + side) > 0.5) !== (rnd(g, j, 4) < 0.15)) !== pines) return; // a wood is mostly one kind
+  return { s, off: side * (dense ? 9 + rnd(g, j, 5) ** 1.4 * 260 : 8 + rnd(g, j, 5) * 45), yaw: rnd(g, j, 6) * 6.28, scale: 0.75 + rnd(g, j, 7) * 0.9,
+    tall: 0.85 + rnd(g, j, 8) * 0.4, tint: [0.75 + rnd(g, j, 9) * 0.45, 0.85 + rnd(g, j, 10) * 0.25, 0.65 + rnd(g, j, 11) * 0.5] };
+};
+const pine = kit(paint(0x7c4a1e, cyl(0.12, 0.16, 1)), paint(0x2f7d32, cone(1.5, 2.6, 0.8)), paint(0x35873a, cone(1.15, 2.2, 2.3)),
+  paint(0x3c9141, cone(0.75, 1.8, 3.7)));
+scatter(pine, 10, 10, tree(true));
+scatter(kit(paint(0x6b4423, cyl(0.14, 0.2, 2)), paint(0x4c9a3b, blob(1.6, 0, 3.2, 0)), paint(0x43893a, blob(1.1, 1, 2.6, 0.4)),
+  paint(0x57a845, blob(1, -0.9, 2.8, -0.5))), 10, 10, tree(false));
+const bush = paint(0x3f8a3a, blob(1, 0, 0, 0).scale(1, 0.7, 1).translate(0, 0.45, 0));
+scatter(bush, 10, 3, (g, j) => rnd(g, j, 20) > 0.4 ? null : // bushes
+  { s: (g + rnd(g, j, 21)) * 10, off: (rnd(g, j, 22) < 0.5 ? -1 : 1) * (7.5 + rnd(g, j, 23) * 3), scale: 0.5 + rnd(g, j, 24) * 0.8,
+    yaw: rnd(g, j, 25) * 6, tint: [0.8 + rnd(g, j, 26) * 0.4, 0.9 + rnd(g, j, 27) * 0.2, 0.7] });
+scatter(paint(0x2f6b2e, box(1.3, 1.6, 5.4, -0.2)), FIELD, 20, (g, j) => { // a hedge across the near field where one crop meets the next
+  const side = j < 10 ? -1 : 1, s = g * FIELD;
+  return hash(g, 40 + side) < 0.2 || wood(s, side) || steep(s) ? null : { s, off: side * (9.7 + (j % 10) * 5.3), yaw: Math.PI / 2, tall: 0.8 + hash(g, 43 + side) * 0.5 };
+});
+const fenced = (g, side) => crop(g * FIELD, side) < PASTURE && !wood(g * FIELD + FIELD / 2, side) && !steep(g * FIELD); // pasture gets a fence along the road
+scatter(paint(0x8b6b4a, box(0.1, 1.1, 0.1)), FIELD, 48, (g, j) => {
+  const side = j < 24 ? -1 : 1;
+  return fenced(g, side) && { s: g * FIELD + (j % 24) * 4, off: side * 6.5 };
+});
+scatter(paint(0x9a7a58, rod(0.04, 0.08)), FIELD, 96, (g, j) => {
+  const side = j < 48 ? -1 : 1, lift = j & 1 ? 0.95 : 0.55, s = g * FIELD + ((j % 48) >> 1) * 4;
+  return fenced(g, side) && { s, off: side * 6.5, lift, aim: [s + 4, side * 6.5, lift] };
+});
+const wired = (s) => drift(s / 500, 50) > 0.45 && !steep(s); // the power line comes and goes: a stretch with it, then one without
+scatter(kit(paint(0x5b4632, cyl(0.09, 0.12, 7.5)), paint(0x5b4632, box(1.8, 0.1, 0.1, 6.95))), 50, 1, (g) => wired(g * 50) && { s: g * 50, off: -5.6, yaw: along(g * 50) });
+scatter(paint(0x1f2937, rod(0.03, 0.03)), 50, 2, (g, j) => wired(g * 50) && wired(g * 50 + 50) && // a wire needs a pole at both ends
+  { s: g * 50, off: j ? -4.8 : -6.4, lift: 7.05, aim: [g * 50 + 50, j ? -4.8 : -6.4, 7.05] });
+scatter(kit(paint(0xf4f4f4, box(0.18, 0.9, 0.12)), paint(0xd62828, box(0.19, 0.18, 0.13, 0.88))), 100, 1, (g) => ({ s: g * 100, off: 4.4, yaw: along(g * 100) })); // a post every 100 m
+const WALLS = [[0.7, 0.22, 0.17], [0.9, 0.86, 0.78], [0.42, 0.3, 0.22]];
+scatter(kit(paint(0xffffff, box(8, 4, 13)), // barn: the roof is a three-sided cylinder on its side
+  paint(0x666666, new THREE.CylinderGeometry(5.1, 5.1, 13.8, 3).rotateX(-Math.PI / 2).scale(1, 0.42, 1).translate(0, 5.05, 0))), 200, 1, (g) => {
+  const side = hash(g, 60) < 0.5 ? -1 : 1, s = g * 200 + 30 + hash(g, 61) * 140;
+  return hash(g, 62) < 0.25 || wood(s, side) ? null : { s, off: side * (26 + hash(g, 63) * 22), lift: -0.5, yaw: along(s) + (hash(g, 64) < 0.5 ? 0 : Math.PI / 2),
+    scale: 0.8 + hash(g, 65) * 0.4, tint: WALLS[Math.floor(hash(g, 66) * 3)] };
+});
+// A windmill now and then, set back in the fields and turned to face riders coming up the road.
+const mill = (g) => {
+  const side = hash(g, 80) < 0.5 ? -1 : 1, s = g * 700 + 100 + hash(g, 81) * 500, scale = 0.9 + hash(g, 83) * 0.3;
+  return hash(g, 82) < 0.4 || wood(s, side) ? null :
+    { s, off: side * (32 + hash(g, 84) * 30), lift: -0.4, scale, yaw: along(s) + side * (1.9 + hash(g, 85) * 0.6) };
+};
+scatter(kit(paint(0xefe8da, cyl(2, 3.2, 11)), paint(0x4a3a30, cone(2.4, 2.6, 11))), 700, 1, mill);
+const blade = kit(paint(0x4a3a30, box(0.24, 9.5, 0.2)), paint(0xf3ecdc, box(1.6, 7.4, 0.06, 1.9).translate(0.92, 0, 0)));
+const sails = scatter(kit(...[0, 1, 2, 3].map((k) => blade.clone().rotateZ((k * Math.PI) / 2))).translate(0, 0, -2.7), 700, 1, (g) => {
+  const m = mill(g);
+  return m && { ...m, lift: m.lift + 11.7 * m.scale }; // the hub, at the cap
+});
+const SPIN = new THREE.Matrix4();
+let sailsAt, turned = 0;
+function turnSails(dt) {
+  const fresh = sails.position.z !== sailsAt; // just filled again, so back at rest: turn those all the way to now
+  sailsAt = sails.position.z;
+  turned += dt * 0.5;
+  SPIN.makeRotationZ(fresh ? turned : dt * 0.5);
+  for (let i = 0; i < sails.count; i++) {
+    sails.getMatrixAt(i, M);
+    sails.setMatrixAt(i, M.multiply(SPIN));
+  }
+  sails.instanceMatrix.needsUpdate = true;
+}
+
+if (MOUNTAIN) {
+  // Pines, scrub and boulders spread evenly over the ground whichever way the road runs, thicker near it; `share`
+  // says how much of a kind grows at a height. `style` gives a thing its { scale, tint } from a 0..1 number.
+  const grow = (geo, per, k, share, style) => scatter(geo, 10, per, (g, j) => {
+    const s = (g + rnd(g, j, k)) * 10, side = rnd(g, j, k + 1) < 0.5 ? -1 : 1, o = style(rnd(g, j, k + 5));
+    const off = side * (HALF + 1 + 1.5 * o.scale + (rnd(g, j, k + 2) ** 2 * 800) / Math.hypot(1, roadDX(s))); // clear of the tarmac, however big
+    return rnd(g, j, k + 3) < share(spot(s, off).y) && { s, off, yaw: rnd(g, j, k + 4) * 6.28, ...o };
+  }, true);
+  grow(pine, 14, 100, (y) => 0.7 * ramp(y, 20, 70) * (1 - ramp(y, 160, 240)), (n) => ({ scale: 0.6 + n * 0.7, tint: [0.6, 0.72 + n * 0.1, 0.6] }));
+  grow(bush, 16, 110, (y) => ramp(y, 40, 110) * (1 - ramp(y, 230, 300)), (n) => ({ scale: 0.3 + n * 0.6, tint: [1.5, 1 + n * 0.2, 0.7] }));
+  grow(paint(0x8d8b85, new THREE.IcosahedronGeometry(1, 0).scale(1.3, 0.8, 1)), 24, 120, (y) => 0.15 + 0.85 * ramp(y, 120, 260),
+    (n) => ({ scale: 0.4 + n ** 3 * 3.6, lift: -0.2, tint: [0.85 + n * 0.3, 0.85 + n * 0.3, 0.85 + n * 0.28] }));
+  // A low stone wall on the downhill side of a leg and round the outside of a hairpin.
+  const edge = (s) => {
+    const h = Math.atan(roadDX(s));
+    return Math.abs(h) > 0.6 ? Math.sign(h) : Math.sign(Math.atan(roadDX(s - 1)) - Math.atan(roadDX(s + 1)));
+  };
+  scatter(paint(0xa8a29e, rod(0.4, 0.6)), 2, 1, (g) => {
+    const s = g * 2, side = edge(s), off = side * (HALF + 0.4);
+    return side && side === edge(s + 2) && roadY(s) > 40 && { s, off, lift: 0.3, aim: [s + 2, off, 0.3] };
+  }, true);
+}
+
+// Backdrop: sky, far ridges and clouds turn with the world but never come closer. Sky and ridges are drawn first and
+// ignore depth, so the land always covers them; a ridge fades to haze at its foot, like the fogged land in front of it.
+const backdrop = new THREE.Group();
+scene.add(backdrop);
+const distant = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.BackSide, depthTest: false, depthWrite: false });
+const ZENITH = new THREE.Color(0x3f8fe0), HORIZON = new THREE.Color(HAZE);
+const dome = new THREE.Mesh(shade(new THREE.SphereGeometry(1500, 24, 12), (i, at) => C.lerpColors(HORIZON, ZENITH, clamp(at.getY(i) / 1500, 0, 1) ** 0.55)), distant);
+dome.renderOrder = -3;
+backdrop.add(dome);
+function ridge(radius, height, hex, seed, order) {
+  const rings = MOUNTAIN ? 2 : 1, sharp = MOUNTAIN ? 0.55 : 0.9; // mountains: sharper peaks, and a ring below the crest so snow can cap the high ones
+  const crest = (a) => [2, 3, 5, 8, 13, 21, 34].reduce((sum, k) => sum + Math.sin(k * a + hash(k, seed) * 6.28) / k ** sharp, 0);
+  const mesh = new THREE.Mesh(shade(new THREE.CylinderGeometry(radius, radius, 1, 240, rings, true), (i, at) => {
+    const ring = Math.floor(i / 241), top = height * Math.max(0.1, 0.55 + 0.45 * crest(Math.atan2(at.getX(i), at.getZ(i)))); // ring 0 is the crest, the last the foot
+    at.setY(i, ring === rings ? 0 : top * (1 - 0.3 * ring));
+    return C.set(ring === rings ? HAZE : MOUNTAIN && !ring && top > height * 0.6 ? 0xf1f4f8 : hex);
+  }), distant);
+  mesh.renderOrder = order;
+  backdrop.add(mesh);
+}
+ridge(1400, MOUNTAIN ? 520 : 210, MOUNTAIN ? 0x8793ab : 0x8aa9cf, 1, -2);
+ridge(1300, MOUNTAIN ? 280 : 105, MOUNTAIN ? 0x7c8990 : 0x86a8b4, 2, -1);
+const clouds = new THREE.InstancedMesh(mergeGeometries([blob(1, 0, 0, 0), blob(0.75, 1.1, -0.1, 0.2), blob(0.8, -1.1, -0.15, -0.1), blob(0.7, 0.3, 0.35, -0.3),
+  blob(0.5, 2, -0.25, 0)]), new THREE.MeshStandardMaterial({ flatShading: true, fog: false }), 18);
+for (let i = 0; i < 18; i++) {
+  const a = hash(i, 70) * 6.28, r = 800 + hash(i, 71) * 800, k = 60 + hash(i, 72) * 80;
+  clouds.setMatrixAt(i, M.compose(P.set(Math.sin(a) * r, 260 + hash(i, 73) * 300, Math.cos(a) * r), Q.setFromEuler(E.set(0, a, 0)), S.set(k, k * 0.45, k)));
+}
+backdrop.add(clouds);
+// Where a rider at s is, `lane` metres right of the centre line. Offsets run along x, and on a mountain leg that is nearly
+// along the road, so there the rider goes on the row that leaves them level with s: lane * sin(heading) of s back.
+function beside(s, lane, out) {
+  const t = MOUNTAIN ? s - (lane * roadDX(s)) / Math.hypot(1, roadDX(s)) : s, x = roadX(t) + lane * Math.hypot(1, roadDX(t));
+  return out.set(x, land(x, t), -t);
+}
+// Stand another rider's bike on the road at route distance s, `lane` metres right of the centre line.
+function stand(bike, s, lane) {
+  const bend = roadDX(s), wide = Math.hypot(1, bend);
+  beside(s, lane, bike.position);
+  bike.rotation.set(0, Math.PI / 2 - Math.atan(bend), Math.atan(roadDY(s) / wide));
+}
+{
+  const g = new THREE.Group();
+  g.rotation.order = "YZX";
+  stand(g, 70, 1);
+  console.assert(v(1, 0).applyEuler(g.rotation).angleTo(v(roadDX(70), roadDY(70), -1)) < 1e-6, "stand self-check");
+}
+
+function resize() {
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+const $ = (id) => document.getElementById(id);
+const pick = $("bike"); // open the page with #aero to start on the aero bike
+pick.value = location.hash === "#aero" ? "aero" : "generic";
+(pick.onchange = () => {
+  for (const [name, frame] of Object.entries(frames)) frame.visible = name === pick.value;
+  pick.blur(); // or the next A / G keypress would change the bike instead of steering
+})();
+// WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
+const keys = new Set();
+addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("blur", () => keys.clear());
+const axis = (plus, minus) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 0);
+const LEFT_EDGE = 0.4 - HALF, RIGHT_EDGE = HALF - 0.4; // lane is metres right of the centre line; keep the tyres on the tarmac
+let demo = true, cruise = live.speed, lane = 1.5, steer = 0;
+let ridden = 0, slope = 0, laid; // metres along the route, climb per metre of road there, ground row last laid
+let angle = 0, km = 0, pace = 0, last; // pace: route metres per second
+
+// Riding together: with ?ride=<any name> in the address, everyone on that address is on this road. The browsers talk
+// directly (WebRTC). Trystero introduces them through public Nostr relays, or through your own with &relay=wss://...
+const others = new Map(); // peer id -> { rider, name, tag, s, lane, to, toLane, v, cadence, angle, heard }
+const ride = query.get("ride");
+// A game holds its riders at the start: waiting until this page's performance.now() reaches go, which the ride's admin sets.
+let waiting = !!ride, go;
+// What a countdown shows with `ms` to go: whole seconds, rounded up, so it reads 0:00 only once it is over.
+const countdown = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+console.assert([300000, 60001, 10000, 9001, 1, -5].map(countdown).join() === "5:00,1:01,0:10,0:10,0:01,0:00", "countdown self-check");
+// Spot k on the start grid as [s, lane]: three files on the right of the road, each spot SPOT m behind the one before,
+// so the route distance alone says which spot a rider is on and the admin's directory needs nothing more.
+const SPOT = 0.9, grid = (k) => [-k * SPOT, [1.7, 0.7, 2.7][k % 3]];
+console.assert([...Array(60)].every((_, k) => Math.round(-grid(k)[0] / SPOT) === k && grid(k)[1] !== grid(k + 1)[1] && grid(k)[1] !== grid(k + 2)[1]), "grid self-check");
+const me = $("name"); // kept for the next ride; &name=... in the address wins, so two tabs can be two riders
+me.value = query.get("name") ?? localStorage.kickrName ?? "";
+me.onchange = () => {
+  localStorage.kickrName = me.value;
+  me.blur(); // back to steering
+};
+// Name tag: text on a canvas, standing on a point above the helmet, facing the camera, the same size on screen at any distance.
+function tag(text) {
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  c.width = 512;
+  c.height = 96;
+  Object.assign(g, { font: "600 56px system-ui, sans-serif", textAlign: "center", textBaseline: "middle", lineWidth: 10, strokeStyle: "#0f172a", fillStyle: "#fff" });
+  g.strokeText(text, 256, 48, 492);
+  g.fillText(text, 256, 48, 492);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), sizeAttenuation: false }));
+  sprite.scale.set(0.24, 0.045, 1); // of the view's height, at any distance
+  sprite.center.set(0.5, 0);
+  sprite.position.set(0.1, HEAD.y + 0.2, 0);
+  return sprite;
+}
+function leave(id) {
+  const { bike } = others.get(id).rider;
+  world.remove(bike);
+  bike.traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
+  others.delete(id);
+}
+// The riders around rider `id` on the road: up to n/2 places ahead and n/2 behind, with that rider's place in the ride
+// (1 = in front) and the ride's size. `riders` is peer id -> { s }. Going by place rather than distance makes it mutual:
+// whoever is on my list has me on theirs, so everyone is shown exactly the riders they send to.
+// shortcut: sorts everyone for every answer, fine for a few hundred riders, keep one sorted list beyond that
+function around(riders, id, n) {
+  const order = [...riders].sort((a, b) => b[1].s - a[1].s || (a[0] < b[0] ? -1 : 1)).map(([k]) => k), i = order.indexOf(id);
+  return { ids: [...order.slice(Math.max(0, i - n / 2), i), ...order.slice(i + 1, i + 1 + n / 2)], place: i + 1, total: order.length };
+}
+console.assert(JSON.stringify(around(new Map([["a", { s: 0 }], ["b", { s: 50 }], ["c", { s: 40 }], ["d", { s: 900 }], ["e", { s: 41 }]]), "c", 2))
+  === '{"ids":["e","a"],"place":4,"total":5}', "around self-check");
+// Chat limits: a line is at most 50 characters and a rider sends at most 10 in any minute.
+const tidy = (t) => (typeof t === "string" ? t.trim().slice(0, 50) : "");
+// The ms a rider who sent lines at the times in `sent` (oldest first) must wait at `now` before the next one; 0 = go.
+// Times older than `per` are dropped from `sent`.
+function pause(sent, now, per = 60000) {
+  while (now - sent[0] >= per) sent.shift();
+  return sent.length < 10 ? 0 : sent[0] + per - now;
+}
+console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).length === 50 && tidy("   ") === "" && tidy({ length: 3 }) === "", "tidy self-check");
+{
+  const t = Array.from({ length: 10 }, (_, i) => i * 1000); // ten lines, a second apart
+  console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
+}
+
+// Big rides. Trystero's scale() gives each browser a handful of direct links and passes messages on between them. One
+// rider is the admin and keeps the directory: every ASK ms each rider tells the admin where they are and hears back
+// which riders are around them, SHOWN at most. Positions go to those riders only, so a rider's work does not grow with the ride.
+const SHOWN = 32, ASK = 2000; // other riders drawn at most (an even number); ms between questions to the admin
+if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ joinRoom, scale }) => {
+  // Riders whose page has another route, or talks another way, get another room, so nobody is drawn on a road that is not there.
+  const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB] : [BENDS, HILLS]), "start"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
+  const relay = query.get("relay");
+  const room = joinRoom({ appId: "kickr-ride", password: ride, use: [scale()], identity: "none", // a new rider per tab, nothing stored
+    ...(relay && { relayConfig: { urls: [relay] } }) }, `${ride}-${route}`);
+  const here = room.makeAction("here"), claim = room.makeAction("admin"), ask = room.makeAction("near", { kind: "request" });
+  const since = Date.now(); // when this rider arrived: the admin is whoever arrived first
+  let self = ""; // this page's peer id, only needed to settle two riders arriving in the same millisecond
+  room.getSelf().then((info) => (self = info.peerId));
+  const first = (a, aId, b, bId) => a < b || (a === b && aId < bId);
+  // boss: the admin this page follows. mine: this page is the admin. An admin says so every ASK ms; of two, the one who
+  // arrived first stays. When none has been heard for 5 s a few of the riders step up, and the same rule picks one.
+  let boss = null, bossHeard = performance.now(), mine = false, adminFrom = 0;
+  let near = [], place = 1, total = 1, met = false; // the admin's last answer; met: this rider has joined the others
+  // The start. The ride has one clock, its first admin's: performance.now() + skew on every page. start is the moment on
+  // that clock the riders are let go, unset while they wait for the admin. An admin sends both with every claim, and when
+  // the admin leaves the next one carries them on, so a countdown outlives its admin.
+  // A claim's `now` is as old as its trip here, so a page's clock runs behind by its quickest claim so far, and it lets go
+  // that much late: tens of milliseconds between homes, more through other riders in a big ride.
+  // shortcut: one-way timing, never corrected for two computers' clocks drifting apart (about 3 ms a minute at worst);
+  // time a round trip to the admin (the "near" request) if riders must leave closer together than that.
+  let start, skew = 0;
+  const tell = () => claim.send({ since, now: performance.now() + skew, start });
+  const begin = (ms) => {
+    if (!mine) return;
+    go = (start = performance.now() + skew + ms) - skew;
+    tell(); // at once, not at the next round
+  };
+  $("start").onclick = () => begin($("lead").value * 1000);
+  $("override").onclick = () => begin(0);
+  const riders = new Map(); // the admin's directory: peer id -> { s, v, at }, as each rider last reported
+  // Reports are up to ASK ms old and a rider covers 20 m in that time, so each is first carried on to now at its speed.
+  const answer = (id) => {
+    const now = performance.now();
+    return { ...around(new Map([...riders].map(([k, r]) => [k, { s: r.s + (r.v * (now - r.at)) / 1000 }])), id, SHOWN), at: ridden };
+  };
+  claim.onMessage((m, { peerId }) => {
+    if (!Number.isFinite(m?.since) || !Number.isFinite(m.now)) return;
+    const known = Number.isFinite(m.start), now = performance.now();
+    // The game that is further on wins: an admin who has not heard of the start this page knows is not followed (this page
+    // steps up instead), and one who knows a start this page does not is followed whoever arrived first. So a newcomer
+    // who took itself for the admin while still connecting can never put a ride back at the start.
+    if (!known && start !== undefined) return;
+    const ahead = known && start === undefined;
+    if (!ahead && mine && first(since, self, m.since, peerId)) return; // this page arrived first: they will stand down
+    if (!ahead && boss && boss.id !== peerId && now - bossHeard < 5000 && first(boss.since, boss.id, m.since, peerId)) return;
+    skew = boss?.id === peerId ? Math.max(skew, m.now - now) : m.now - now; // the quickest claim from this admin is the nearest to its clock
+    boss = { id: peerId, since: m.since };
+    bossHeard = now;
+    mine = false;
+    if (known) go = (start = m.start) - skew;
+    waiting &&= !(now >= go); // someone joining a ride already under way is riding before the admin's first answer places them
+  });
+  ask.onRequest((m, { peerId }) => {
+    if (!mine || !Number.isFinite(m?.s) || !Number.isFinite(m?.v)) return {};
+    riders.set(peerId, { s: m.s, v: clamp(m.v, 0, 40), at: performance.now() });
+    // A new admin first listens for one round, or its early answers would name too few riders.
+    if (performance.now() - adminFrom < ASK + 500) return {};
+    let spot; // waiting at the start, a rider standing where another already stands gets the first free spot, theirs from now
+    const taken = new Set([...riders].filter(([id]) => id !== peerId).map(([, r]) => Math.round(-r.s / SPOT)));
+    if (waiting && taken.has(Math.round(-m.s / SPOT))) {
+      for (spot = 0; taken.has(spot); spot++);
+      riders.get(peerId).s = grid(spot)[0];
+    }
+    return { ...answer(peerId), spot };
+  });
+  const told = (a) => { // the admin's answer; anything else (no admin there, or one still listening) changes nothing
+    if (!Array.isArray(a?.ids) || ![a.place, a.total, a.at].every(Number.isFinite)) return;
+    near = a.ids.filter((id) => typeof id === "string").slice(0, SHOWN);
+    ({ place, total } = a);
+    if (mine) return;
+    if (waiting && Number.isInteger(a.spot) && a.spot >= 0 && a.spot < 1e4) [ridden, lane] = grid(a.spot);
+    else if (!waiting && !met && km < 0.2) { // someone who has only just set off joins the ride just behind its admin,
+      ridden = a.at - 5 - Math.random() * 10; // each at their own spot, or riders arriving together would ride inside one another
+      lane = 0.4 + Math.random() * (RIGHT_EDGE - 0.4);
+    }
+    met = true;
+  };
+  setInterval(() => {
+    const now = performance.now();
+    if (!mine && now - bossHeard > 5000 && Math.random() < 4 / total) { // no admin: about four riders step up at a time
+      mine = true;
+      boss = null;
+      adminFrom = now;
+      riders.clear();
+    }
+    if (mine) {
+      tell();
+      for (const [id, r] of riders) if (now - r.at > 3 * ASK) riders.delete(id);
+      riders.set(self, { s: ridden, v: pace, at: now });
+      told(answer(self));
+    } else if (boss) ask.request({ s: ridden, v: pace }, { target: boss.id, timeoutMs: ASK }).then(told, () => {});
+  }, ASK);
+  here.onMessage((m, { peerId }) => {
+    if (![m?.s, m?.lane, m?.v, m?.cadence].every(Number.isFinite)) return;
+    let o = others.get(peerId);
+    if (!o) {
+      if (others.size >= SHOWN) { // the screen is full: only a rider clearly nearer than the furthest one shown takes its place
+        const [far, f] = [...others].reduce((a, b) => (Math.abs(b[1].s - ridden) > Math.abs(a[1].s - ridden) ? b : a));
+        if (Math.abs(m.s - ridden) + 10 > Math.abs(f.s - ridden)) return;
+        leave(far);
+      }
+      const hue = ([...peerId].reduce((h, c) => h + c.charCodeAt(0), 0) * 0.618) % 1;
+      o = { rider: makeRider(new THREE.Color().setHSL(hue, 0.75, 0.42)), s: m.s, lane: m.lane, angle: 0 };
+      world.add(o.rider.bike);
+      others.set(peerId, o);
+    }
+    Object.assign(o, { to: m.s, toLane: clamp(m.lane, LEFT_EDGE, RIGHT_EDGE), v: clamp(m.v, 0, 40),
+      cadence: clamp(m.cadence, 0, 200), heard: performance.now() });
+    if (Math.abs(m.s - o.s) > 30) o.s = m.s; // they jumped to the ride: appear there instead of racing over
+    const name = String(m.name ?? "").slice(0, 20);
+    if (name !== o.name) {
+      o.tag?.material.map.dispose();
+      o.tag?.removeFromParent();
+      o.rider.bike.add((o.tag = tag((o.name = name))));
+    }
+    for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
+  });
+  room.onPeerLeave(({ peerId }) => {
+    if (others.has(peerId)) leave(peerId);
+    theirs.delete(peerId);
+    if (boss?.id === peerId) bossHeard = -1e9; // the admin left: no need to wait out the 5 s
+  });
+  const list = $("riders"); // Tab shows or hides who is in the ride
+  let was; // waiting, when last looked: the list opens by itself at the start and closes when the ride begins
+  addEventListener("keydown", (e) => {
+    if (e.code !== "Tab") return;
+    e.preventDefault(); // or Tab would walk the buttons instead
+    if (!e.repeat) list.hidden = !list.hidden;
+  });
+  setInterval(() => {
+    // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
+    const peers = room.getPeers(), to = near.filter((id) => id in peers);
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, name: me.value };
+    if (!near.length) here.send(state);
+    else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
+    const n = Math.max(total, others.size + 1), counting = start !== undefined;
+    $("room").textContent = `Ride ${ride}: ${n} ${waiting ? "at the start" : "riding"}${mine ? " · you are the admin" : ""} · Tab lists them`;
+    $("wait").textContent = counting ? "until the start" : mine ? `You are the admin: start the countdown when everyone is here. ${n} at the start.`
+      : boss ? `Waiting for the admin to start. ${n} at the start.` : `Joining ride ${ride}...`;
+    $("starter").hidden = !mine || counting;
+    $("override").hidden = !mine || !counting;
+    if (was !== waiting) list.hidden = !(was = waiting);
+    if (list.hidden) return;
+    // Front rider first; the gap is metres of road ahead of (+) or behind (-) this rider.
+    const rows = [{ name: me.value, s: ridden, kmh: waiting ? 0 : live.speed, self: true },
+      ...[...others.values()].map((o) => ({ name: o.name, s: o.s, kmh: o.v * stretch(o.s) * 3.6 }))].sort((a, b) => b.s - a.s);
+    list.start = Math.max(1, place - rows.findIndex((row) => row.self)); // numbered by place in the whole ride, not just the riders shown
+    list.replaceChildren(...rows.map(({ name, s, kmh, self }) => {
+      const li = document.createElement("li"), gap = Math.round(dist(s) - dist(ridden));
+      li.textContent = `${name || "Rider"} · ${self ? "you" : `${gap > 0 ? "+" : gap < 0 ? "−" : ""}${Math.abs(gap)} m`} · ${Math.round(kmh)} km/h`;
+      li.style.fontWeight = self ? 700 : 400;
+      return li;
+    }));
+  }, 250);
+  // Chat. A line sent without a target is passed on from link to link until every rider has it, signed by its writer,
+  // so `peerId` is who wrote it however far it travelled. Nothing is kept for riders who join later. What others send
+  // is not trusted: it is tidied and counted again here and shown as text, under the name their rider has on this page.
+  // shortcut: a rider too far off to be drawn (rides of more than about 17) has no name here and is "Rider", send names to everyone for rides that big
+  const say = room.makeAction("say"), chat = $("chat"), lines = $("lines"), box = $("say");
+  const spoke = [], theirs = new Map(); // when this rider sent a line; peer id -> when that rider did
+  const show = (name, text) => {
+    const li = document.createElement("li"), b = document.createElement("b");
+    b.textContent = `${name || "Rider"}: `;
+    li.append(b, text); // a string is appended as text, never as HTML
+    lines.append(li);
+    if (lines.children.length > 12) lines.firstChild.remove();
+  };
+  chat.hidden = false;
+  say.onMessage((m, { peerId }) => {
+    const text = tidy(m), now = performance.now(), times = theirs.get(peerId) ?? theirs.set(peerId, []).get(peerId);
+    if (!text || pause(times, now, 55000)) return; // 55 s, not 60: lines sent a minute apart can arrive a little closer together
+    times.push(now);
+    show(others.get(peerId)?.name, text);
+  });
+  const quit = () => {
+    box.blur(); // first: a hidden field that still had the focus would swallow the steering keys
+    box.hidden = true;
+  };
+  box.onkeydown = (e) => {
+    if (e.key === "Escape") quit();
+    if (e.key !== "Enter" || e.isComposing || box.readOnly) return;
+    const text = tidy(box.value), now = performance.now(), ms = text && pause(spoke, now);
+    if (ms) { // too many: the field says so, and gets the line back when it may go
+      box.value = "wait...";
+      box.readOnly = true;
+      setTimeout(() => Object.assign(box, { value: text, readOnly: false }), ms);
+      return;
+    }
+    if (text) {
+      spoke.push(now);
+      say.send(text);
+      show(me.value, text);
+    }
+    box.value = "";
+    quit();
+  };
+  addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey || e.altKey) return; // typing, or the browser's own Cmd+T
+    if (e.code === "KeyT" && !e.repeat) chat.hidden = !chat.hidden;
+    if (e.key !== "/") return;
+    e.preventDefault(); // or the "/" lands in the field, and Firefox opens its quick find
+    chat.hidden = box.hidden = false;
+    box.focus();
+  });
+}, (err) => ($("room").textContent = `Ride ${ride}: ${err.message}`));
+
+const frame = (now) => {
+  const dt = Math.min((now - (last ?? now)) / 1000, document.hidden ? 2 : 0.1);
+  last = now;
+  if (demo) {
+    cruise = clamp(cruise + axis("KeyW", "KeyS") * 10 * dt, 0, 60);
+    live.cadence = Math.min(110, (85 * cruise) / 30);
+    live.power = 180 * (cruise / 30) ** 3;
+    live.speed = cruise * (1 - 3 * slope); // same effort: slower uphill, faster downhill
+  }
+  if (ride) {
+    waiting &&= !(now >= go);
+    $("lobby").hidden = !waiting;
+    const text = waiting && go ? countdown(go - now) : "";
+    if ($("count").textContent !== text) $("count").textContent = text;
+  }
+  const mps = waiting ? 0 : live.speed / 3.6; // waiting at the start the pedals turn, for warming up, but the road does not move
+  let turn = axis("KeyD", "KeyA"); // +1 = right
+  if ((turn < 0 && lane <= LEFT_EDGE) || (turn > 0 && lane >= RIGHT_EDGE)) turn = 0; // straighten up at the edge
+  steer += (turn - steer) * Math.min(1, dt * 6);
+  lane = Math.min(RIGHT_EDGE, Math.max(LEFT_EDGE, lane + steer * 1.8 * Math.min(1, mps / 3) * dt));
+  const bend = roadDX(ridden), wide = Math.hypot(1, bend), rise = roadDY(ridden);
+  // Round a hairpin the inside lane is far shorter than the centre line, so there the pace goes by this rider's own path.
+  pace = mps / (MOUNTAIN ? beside(ridden + 0.05, lane, T).distanceTo(beside(ridden - 0.05, lane, P)) / 0.1 : Math.hypot(wide, rise));
+  ridden += pace * dt;
+  slope = rise / wide;
+  world.rotation.y = Math.atan(bend);
+  beside(ridden, lane, world.position).applyEuler(world.rotation).negate();
+  bike.rotation.set(steer * 0.14, Math.PI / 2 - steer * 0.1, Math.atan(slope));
+  angle -= (live.cadence / 60) * 2 * Math.PI * dt;
+  km += (mps * dt) / 1000;
+  pose(angle);
+  for (const w of wheels) w.rotation.z -= (mps / 0.34) * dt;
+  for (const [id, o] of others) {
+    if (now - o.heard > 5000) { // silent for 5 s: gone, even if the connection has not noticed yet
+      leave(id);
+      continue;
+    }
+    o.to += o.v * dt; // between updates they carry on at their last speed
+    o.s += o.v * dt + (o.to - o.s) * Math.min(1, dt * 4);
+    o.lane += (o.toLane - o.lane) * Math.min(1, dt * 6);
+    stand(o.rider.bike, o.s, o.lane);
+    o.rider.pose((o.angle -= (o.cadence / 60) * 2 * Math.PI * dt));
+    for (const w of o.rider.wheels) w.rotation.z -= ((o.v * stretch(o.s)) / 0.34) * dt;
+  }
+  if (Math.round(ridden / CELL) !== laid) lay((laid = Math.round(ridden / CELL)));
+  for (const fill of fills) fill();
+  turnSails(dt);
+  backdrop.rotation.y = world.rotation.y;
+  if (Math.abs(target() - sent) >= GRADE_STEP) shift(0); // the hill changed enough for the trainer to follow
+  $("power").textContent = Math.round(live.power);
+  $("cadence").textContent = Math.round(live.cadence);
+  $("speed").textContent = (mps * 3.6).toFixed(1);
+  $("km").textContent = km.toFixed(2);
+  $("grade").textContent = (waiting ? 0 : Math.round(slope * 1000) / 10 + 0).toFixed(1); // + 0 so a rounded -0 shows as 0.0
+  renderer.render(scene, camera);
+};
+renderer.setAnimationLoop(frame);
+// A hidden tab gets no animation frames, but the rider is still pedalling and the others still see them: keep riding on a timer.
+setInterval(() => document.hidden && frame(performance.now()), 250);
+
+// Bluetooth: the KICKR sends ride data and takes a road grade: the hill under the rider plus an offset that each
+// Click press moves one step, like a gear.
+const GRADE_STEP = 0.5, GRADE_MIN = -10, GRADE_MAX = 16; // % per press; a KICKR CORE 2 tops out at 16 %
+console.assert(HILLS.reduce((sum, [amp, len]) => sum + (200 * Math.PI * amp) / len, 0) <= -GRADE_MIN, "hills steeper than GRADE_MIN");
+if (MOUNTAIN) {
+  console.assert(ROAD.g.every((g) => g * 100 > GRADE_MIN && g * 100 < GRADE_MAX) && ROAD.h.every((h) => Math.abs(h) <= PEAK + 1e-9), "mountain self-check: grade and heading");
+  const s = ROAD.h.findIndex((h) => Math.abs(h) > PEAK - 1e-6) * DS + 4, h = Math.atan(roadDX(s)); // on the first leg
+  console.assert(Math.abs(land(roadX(s) + 3 * Math.cos(h), s - 3 * Math.sin(h)) - roadY(s)) < 0.02, "mountain self-check: the road is level across");
+  console.assert(!clear(roadX(s) + 2, s, 3) && clear(roadX(s) + 40, s, 3), "clear self-check");
+}
+const ZWIFT = ["0000fc82-0000-1000-8000-00805f9b34fb", "00000001-19ca-4651-86e5-fa29dcdd09d1"];
+const zwiftChar = (n) => `0000000${n}-19ca-4651-86e5-fa29dcdd09d1`; // 2 = buttons, 3 = write, 4 = handshake reply
+const say = (text) => ($("status").textContent = text);
+let offset = 0, sent = 0, control = null, writes = Promise.resolve();
+const target = () => clamp((waiting ? 0 : slope * 100) + offset, GRADE_MIN, GRADE_MAX); // waiting at the start: level road, so a warm-up feels the Click's gear only
+
+function shift(steps) {
+  offset = clamp(offset + steps * GRADE_STEP, GRADE_MIN, GRADE_MAX);
+  sent = target();
+  $("gear").textContent = (offset < 0 ? "\u2212" : "+") + Math.abs(offset).toFixed(1);
+  // queue the writes: Chrome rejects a GATT write while another is in flight
+  writes = writes.then(() => control?.writeValueWithResponse(simCommand(sent))).catch((err) => say(`KICKR: ${err.message}`));
+}
+
+async function setupTrainer(gatt) {
+  const ftms = await gatt.getPrimaryService(0x1826);
+  const data = await ftms.getCharacteristic(0x2ad2);
+  data.addEventListener("characteristicvaluechanged", (e) => Object.assign(live, parseBikeData(e.target.value)));
+  await data.startNotifications();
+  const point = await ftms.getCharacteristic(0x2ad9);
+  point.addEventListener("characteristicvaluechanged", ({ target: { value } }) => { // 0x80, opcode, result (1 = ok)
+    if (value.byteLength >= 3 && value.getUint8(2) !== 1) say(`KICKR refused command 0x${value.getUint8(1).toString(16)}`);
+  });
+  await point.startNotifications(); // FTMS ignores commands until this is on
+  await point.writeValueWithResponse(Uint8Array.of(0x00)); // request control
+  control = point;
+  if (demo) Object.assign(live, { power: 0, cadence: 0, speed: 0 });
+  demo = false;
+  shift(0); // send the current grade, also after a reconnect
+}
+
+async function setupClick(gatt) {
+  const [service] = await gatt.getPrimaryServices(); // only the Zwift services are visible to this page
+  let down = [];
+  const onMessage = ({ target: { value } }) => {
+    const msg = new Uint8Array(value.buffer, value.byteOffset, value.byteLength), now = held(msg);
+    if (now) {
+      for (const button of now) if (!down.includes(button)) shift(button === "+" ? 1 : -1);
+      down = now;
+    } else if (msg[0] === 0xff && msg[1] === 0x05) say("Click stopped sending: a Click v2 has to be unlocked by the Zwift app first");
+    else if (![0x15, 0x19, 0x52].includes(msg[0])) console.log("click", toHex(value)); // not idle, battery or "RideOn"
+  };
+  for (const n of [2, 4]) {
+    const c = await service.getCharacteristic(zwiftChar(n));
+    c.addEventListener("characteristicvaluechanged", onMessage);
+    await c.startNotifications();
+  }
+  await (await service.getCharacteristic(zwiftChar(3))).writeValueWithoutResponse(new TextEncoder().encode("RideOn"));
+}
+
+// Connect a chosen device and set it up; when it drops or goes to sleep, keep trying to get it back.
+function keepLinked(device, setup) {
+  const link = async () => {
+    try {
+      say(`${device.name}: connecting...`);
+      await setup(await device.gatt.connect());
+      say(`${device.name}: ready`);
+    } catch (err) {
+      say(`${device.name}: ${err.message}, retrying`);
+      if (device.gatt.connected) device.gatt.disconnect(); // the listener below retries
+      else setTimeout(link, 3000);
+    }
+  };
+  device.addEventListener("gattserverdisconnected", () => setTimeout(link, 2000));
+  link();
+}
+const chooser = (button, options, setup) => {
+  button.disabled = !navigator.bluetooth;
+  button.onclick = () => navigator.bluetooth.requestDevice(options).then((device) => keepLinked(device, setup), (err) => say(err.message));
+};
+chooser($("connect"), { filters: [{ services: [0x1826] }, { namePrefix: "KICKR" }], optionalServices: [0x1826] }, setupTrainer);
+chooser($("click"), { filters: [{ manufacturerData: [{ companyIdentifier: 0x094a }] }], optionalServices: ZWIFT }, setupClick);
+if (!navigator.bluetooth) say("Demo ride. The trainer and Click need Chrome or Edge (Web Bluetooth).");
+</script>
+</html>
