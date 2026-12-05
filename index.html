@@ -73,7 +73,7 @@
   <button id="override" hidden>Override: start now</button></div>
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
-  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden></div>
+  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
 <div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button></div>
 <script type="importmap">
 { "imports": {
@@ -1185,7 +1185,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.14-alpha"; // bump with every change to main
+const VERSION = "0.15-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1198,6 +1198,7 @@ const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], [
   ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"],
   ["/add 5", "adds test riders, until a trainer is connected"]];
 show("Flightmode", `version ${VERSION} · type /help`);
+show("Flightmode", "decentralized online multiplayer cycling");
 let send = () => {}; // a ride replaces this with passing the line on to the other riders
 const spoke = []; // when this rider sent a line
 const quit = () => {
