@@ -53,6 +53,8 @@
 </dl><button id="cog" popovertarget="settings" aria-label="Settings">&#9881;&#xFE0E;</button></div>
 <div id="settings" popover>
   <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
+  <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
+  <label>Face <select id="face"><option>1</option><option>2</option><option>3</option></select></label>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
 <div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
@@ -74,6 +76,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
 
 const live = { power: 180, cadence: 85, speed: 30 }; // demo values until the trainer connects
 const query = new URLSearchParams(location.search), MOUNTAIN = query.get("scenery") === "mountain";
@@ -204,14 +208,48 @@ function joint(a, b, l1, l2, side) {
   const dir = Math.atan2(b.y - a.y, b.x - a.x) + side * Math.acos((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d));
   return v(a.x + l1 * Math.cos(dir), a.y + l1 * Math.sin(dir), (a.z + b.z) / 2);
 }
+// Turn bone b the shortest way so that its child bone c points at `to`, a point in the space of `frame` (a rider's bike).
+const _a = v(0, 0), _b = v(0, 0), _c = v(0, 0), _q = new THREE.Quaternion(), _p = new THREE.Quaternion();
+function aim(frame, b, c, to) {
+  b.getWorldPosition(_a);
+  _q.setFromUnitVectors(c.getWorldPosition(_b).sub(_a).normalize(), frame.localToWorld(_c.copy(to)).sub(_a).normalize());
+  b.parent.getWorldQuaternion(_p);
+  b.quaternion.premultiply(_q.premultiply(_p.clone().invert()).multiply(_p)); // the world turn, in the parent's terms
+  b.updateMatrixWorld(true);
+}
+{
+  const g = new THREE.Group(), a = new THREE.Bone(), b = new THREE.Bone();
+  g.add(a.add(b));
+  b.position.y = 1;
+  Object.assign(g.rotation, { x: 0.4, y: 1 });
+  g.scale.setScalar(2);
+  g.updateMatrixWorld(true);
+  aim(g, a, b, v(3, 0, 4));
+  console.assert(g.worldToLocal(b.getWorldPosition(v(0, 0))).distanceTo(v(0.6, 0, 0.8)) < 1e-6, "aim self-check");
+}
 
 // Bike is modelled in a side-on plane (x forward, y up, z sideways), then turned to ride into the screen.
 const REAR = v(-0.5, 0.34), FRONT = v(0.5, 0.34), BB = v(-0.08, 0.28), CLUSTER = v(-0.22, 0.8), SADDLE = v(-0.255, 0.925);
 const HEAD_TOP = v(0.31, 0.84), HEAD_BOTTOM = v(0.35, 0.72), BAR = v(0.42, 0.9);
-const HIP = v(-0.25, 0.97), SHOULDER = v(0.15, 1.37), HEAD = v(0.3, 1.55);
-const CRANK = 0.17, THIGH = 0.4, SHIN = 0.41, UPPER_ARM = 0.3, FOREARM = 0.28;
-const FRAME = 0xe11d48, DARK = 0x1e293b, METAL = 0xb6c2d1, SKIN = 0xe8b58f, KIT = 0x0d9488;
+const HIP = v(-0.25, 0.97), HEAD = v(0.3, 1.55);
+const CRANK = 0.17, LEG = 0.81; // LEG: hip to ankle, every rider is scaled to it
+const FRAME = 0xe11d48, DARK = 0x1e293b, METAL = 0xb6c2d1, KIT = 0x0d9488;
 const z = (p, dz) => v(p.x, p.y, dz);
+
+// Riders are MakeHuman characters (CC0) that riders/make.py builds in Blender: m1-m3 and f1-f3. Each is loaded once,
+// then cloned for every rider who picked it.
+const LOOKS = ["m1", "m2", "m3", "f1", "f2", "f3"], models = {};
+const model = (look) => (models[look] ??= new GLTFLoader().loadAsync(`riders/${look}.glb`).then(({ scene }) => {
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material.transparent) Object.assign(o.material, { alphaTest: 0.5, transparent: false }); // hair, brows, lashes: cut out, no sorting
+    o.castShadow = true;
+    o.frustumCulled = false; // its bounds are for the standing pose, not on the bike
+  });
+  return scene;
+}));
+// A rider's body shares the loaded character's meshes and textures: only its own jersey colour is freed.
+const strip = (body) => body?.removeFromParent().traverse((o) => o.material?.name === "jersey" && o.material.dispose());
 
 // One rider on a bike: this page's own, and one more for each other rider in the ride. `kit` is the jersey colour.
 function makeRider(kit = KIT) {
@@ -277,52 +315,83 @@ function makeRider(kit = KIT) {
     place(tube(bike, DARK, 0.004), v(REAR.x, REAR.y + s * 0.035, 0.05), v(BB.x, BB.y + s * 0.09, 0.05)); // chain
   }
 
-  const WAIST = HIP.clone().lerp(SHOULDER, 0.18); // start inside the shorts so the jersey's round end stays hidden
-  const torso = place(limb(bike, kit, WAIST.distanceTo(SHOULDER), 0.12, 0.125, 0.025), WAIST, SHOULDER);
-  torso.scale.x = 0.78; // flatter front to back
-  torso.scale.z = 1.18; // broader across the shoulders
-  ball(bike, DARK, v(HIP.x + 0.01, HIP.y + 0.02), 0.14, 0.125, 0.16); // shorts over the hips
-  place(limb(bike, SKIN, 0.12, 0.045, 0.04), v(0.19, 1.41), HEAD);
-  ball(bike, SKIN, HEAD, 0.092, 0.105, 0.088);
+  const pedals = [1, -1].map((side) => ({ side, pedal: add(bike, new THREE.BoxGeometry(0.09, 0.014, 0.07), DARK) }));
   const helmet = add(bike, new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), 0xf8fafc);
-  helmet.position.set(HEAD.x - 0.012, HEAD.y + 0.012, 0);
   helmet.scale.set(0.135, 0.115, 0.105);
-  helmet.rotation.z = -0.3;
-  add(bike, new THREE.BoxGeometry(0.03, 0.034, 0.15), 0x0f172a).position.set(HEAD.x + 0.078, HEAD.y + 0.004, 0); // glasses
-  for (const s of [1, -1]) {
-    const shoulder = z(v(SHOULDER.x, SHOULDER.y - 0.01), s * 0.17), hand = v(0.515, 0.94, s * 0.2);
-    const elbow = joint(shoulder, hand, UPPER_ARM, FOREARM, -1);
-    place(limb(bike, SKIN, UPPER_ARM, 0.042, 0.035, 0.004), shoulder, elbow);
-    place(limb(bike, kit, 0.15, 0.052, 0.044), shoulder, elbow).scale.y = 1; // sleeve
-    place(limb(bike, SKIN, FOREARM, 0.036, 0.026, 0.004), elbow, hand);
-    ball(bike, DARK, hand, 0.04, 0.03, 0.036); // glove
+  helmet.visible = false; // until there is a head under it
+  bike.traverse((o) => (o.castShadow = true));
+
+  // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
+  const rider = { bike, frames, wheels, pose, dress, look: null, body: null };
+  let legs = [];
+  const at = (b) => bike.worldToLocal(b.getWorldPosition(v(0, 0))); // where bone b is, on the bike
+  function dress(look) {
+    rider.look = look;
+    model(look).then((source) => {
+      if (rider.look !== look) return; // changed again, or gone, while loading
+      strip(rider.body);
+      const body = (rider.body = SkeletonUtils.clone(source)), bone = {};
+      body.traverse((o) => {
+        if (o.isBone) bone[o.name] = o;
+        if (o.material?.name === "jersey") (o.material = o.material.clone()).color.set(kit);
+      });
+      // Facing ahead with the hips over the saddle, scaled so its legs are LEG long.
+      body.updateMatrixWorld(true);
+      const p = (name) => bone[name].getWorldPosition(v(0, 0)), hips = p("thigh_l").add(p("thigh_r")).multiplyScalar(0.5);
+      const s = LEG / (p("thigh_l").distanceTo(p("calf_l")) + p("calf_l").distanceTo(p("foot_l")));
+      const upright = bone.head.getWorldQuaternion(new THREE.Quaternion());
+      body.scale.setScalar(s);
+      body.rotation.y = Math.PI / 2;
+      body.position.copy(HIP).sub(hips.multiplyScalar(s).applyAxisAngle(UP, Math.PI / 2));
+      bike.add(body);
+      bike.updateWorldMatrix(true, true);
+      // Bent over the bars: the hips tip forward, the back flattens toward the shoulders, the neck lifts the head to look
+      // up the road and the palms rest on the hoods. up(b, c, a): bone b points at c `a` radians above level, ahead.
+      const up = (b, c, a) => aim(bike, b, c, at(b).add(v(Math.cos(a), Math.sin(a))));
+      aim(bike, bone.pelvis, bone.spine_01, at(bone.pelvis).add(at(bone.spine_01).sub(at(bone.pelvis)).applyAxisAngle(v(0, 0, 1), -0.4)));
+      up(bone.spine_01, bone.spine_02, 0.75);
+      up(bone.spine_02, bone.spine_03, 0.55);
+      up(bone.spine_03, bone.neck_01, 0.4);
+      up(bone.neck_01, bone.head, 1);
+      bone.head.parent.getWorldQuaternion(_p);
+      bone.head.quaternion.copy(_p.invert().multiply(body.getWorldQuaternion(new THREE.Quaternion()).multiply(upright)));
+      for (const side of ["l", "r"]) {
+        const [upper, lower, hand, finger] = ["upperarm", "lowerarm", "hand", "middle_01"].map((n) => bone[`${n}_${side}`]);
+        const shoulder = at(upper), hood = v(0.515, 0.94, Math.sign(shoulder.z) * 0.2), wrist = hood.clone().add(v(-0.07, 0.035));
+        aim(bike, upper, lower, joint(shoulder, wrist, shoulder.distanceTo(at(lower)), at(lower).distanceTo(at(hand)), -1));
+        aim(bike, lower, hand, wrist);
+        aim(bike, hand, finger, hood.add(v(0.05, -0.01)));
+      }
+      helmet.position.copy(at(bone.head)).add(v(0.02, 0.14));
+      // helmet.visible = true; TEMP: helmet off while testing the MakeHuman riders
+      legs = [["r", 1], ["l", -1]].map(([side, sign]) => {
+        const [thigh, calf, foot, toe] = ["thigh", "calf", "foot", "ball"].map((n) => bone[`${n}_${side}`]);
+        for (const b of [thigh, calf, foot]) b.userData.rest = b.quaternion.clone();
+        return { sign, thigh, calf, foot, toe, l1: at(thigh).distanceTo(at(calf)), l2: at(calf).distanceTo(at(foot)), lf: at(foot).distanceTo(at(toe)) };
+      });
+    });
   }
-  const legs = [1, -1].map((side) => ({
-    side,
-    thigh: limb(bike, DARK, THIGH, 0.078, 0.052, 0.008),
-    shin: limb(bike, SKIN, SHIN, 0.05, 0.03, 0.014),
-    shoe: ball(bike, 0xf8fafc, v(0, 0), 0.13, 0.042, 0.048),
-    pedal: add(bike, new THREE.BoxGeometry(0.09, 0.014, 0.07), DARK),
-  }));
 
   function pose(angle) {
     crank.rotation.z = angle;
-    for (const { side, thigh, shin, shoe, pedal } of legs) {
-      const a = angle + (side > 0 ? 0 : Math.PI), w = side * 0.11;
-      const axle = v(BB.x + CRANK * Math.cos(a), BB.y + CRANK * Math.sin(a), w);
-      const hip = z(HIP, w), ankle = v(axle.x - 0.07, axle.y + 0.1, w); // ball of the foot sits on the pedal
-      const knee = joint(hip, ankle, THIGH, SHIN, 1);
-      place(thigh, hip, knee);
-      place(shin, knee, ankle);
-      pedal.position.copy(axle);
-      shoe.position.set(axle.x - 0.005, axle.y + 0.042, w);
-      shoe.rotation.z = -0.12;
+    bike.updateWorldMatrix(true, false);
+    const axle = (side) => {
+      const a = angle + (side > 0 ? 0 : Math.PI);
+      return v(BB.x + CRANK * Math.cos(a), BB.y + CRANK * Math.sin(a), side * 0.11);
+    };
+    for (const { side, pedal } of pedals) pedal.position.copy(axle(side));
+    for (const { sign, thigh, calf, foot, toe, l1, l2, lf } of legs) {
+      const ball = axle(sign).add(v(0, 0.03)), ankle = ball.clone().add(v(-lf * 0.7, lf * 0.7)); // the ball of the foot on the pedal
+      for (const b of [thigh, calf, foot]) b.quaternion.copy(b.userData.rest); // from rest each time, or twists would add up
+      thigh.updateMatrixWorld(true);
+      aim(bike, thigh, calf, joint(at(thigh), ankle, l1, l2, 1));
+      aim(bike, calf, foot, ankle);
+      aim(bike, foot, toe, ball);
     }
   }
-  bike.traverse((o) => (o.castShadow = true));
-  return { bike, frames, wheels, pose };
+  return rider;
 }
-const { bike, frames, wheels, pose } = makeRider();
+const rider = makeRider(), { bike, frames, wheels, pose } = rider;
 scene.add(bike);
 
 // Scenery: the rider stays at the origin and the world moves under the bike, turned so the road there points into the screen.
@@ -696,6 +765,13 @@ pick.value = location.hash === "#aero" ? "aero" : "generic";
   for (const [name, frame] of Object.entries(frames)) frame.visible = name === pick.value;
   pick.blur(); // or the next A / G keypress would change the bike instead of steering
 })();
+const gender = $("gender"), face = $("face"), wearing = () => gender.value + face.value; // kept for the next ride
+[gender.value, face.value] = LOOKS.includes(localStorage.kickrLook) ? localStorage.kickrLook : "m1";
+(gender.onchange = face.onchange = (e) => {
+  localStorage.kickrLook = wearing();
+  rider.dress(wearing());
+  e?.target.blur(); // back to steering
+})();
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
 const keys = new Set();
 addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
@@ -744,7 +820,9 @@ function tag(text) {
   return sprite;
 }
 function leave(id) {
-  const { bike } = others.get(id).rider;
+  const { rider } = others.get(id), { bike } = rider;
+  rider.look = null; // a body still loading stays away
+  strip(rider.body);
   world.remove(bike);
   bike.traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
   others.delete(id);
@@ -773,7 +851,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.3-alpha"; // bump with every change to main
+const VERSION = "0.4-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -944,6 +1022,8 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
       o.rider.bike.add((o.tag = tag((o.name = name))));
     }
     for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
+    const wears = LOOKS.includes(m.look) ? m.look : "m1";
+    if (o.rider.look !== wears) o.rider.dress(wears);
   });
   room.onPeerLeave(({ peerId }) => {
     if (others.has(peerId)) leave(peerId);
@@ -960,7 +1040,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, name: me.value };
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
