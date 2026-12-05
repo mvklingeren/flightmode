@@ -7,14 +7,14 @@ from bl_ext.blender_org.mpfb.services.exportservice import ExportService
 
 OUT = sys.argv[-1]
 RACE = {"caucasian": (0.9, 0.05, 0.05), "african": (0.05, 0.9, 0.05), "asian": (0.05, 0.05, 0.9)}
-# name: gender (0 female, 1 male), race, skin, hair, eyebrows, weight
+# name: gender (0 female, 1 male), race, skin, hair, eyebrows, weight (0.5 is average, riders are slim)
 RIDERS = {
-    "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.45),
-    "m2": (1.0, "african", "young_african_male", "short04", "eyebrow004", 0.5),
-    "m3": (1.0, "asian", "young_asian_male", "short03", "eyebrow007", 0.4),
-    "f1": (0.0, "caucasian", "young_caucasian_female", "ponytail01", "eyebrow010", 0.45),
-    "f2": (0.0, "african", "young_african_female", "braid01", "eyebrow011", 0.5),
-    "f3": (0.0, "asian", "young_asian_female", "ponytail01", "eyebrow012", 0.4),
+    "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.3),
+    "m2": (1.0, "african", "young_african_male", "short04", "eyebrow004", 0.32),
+    "m3": (1.0, "asian", "young_asian_male", "short03", "eyebrow007", 0.27),
+    "f1": (0.0, "caucasian", "young_caucasian_female", "ponytail01", "eyebrow010", 0.3),
+    "f2": (0.0, "african", "young_african_female", "braid01", "eyebrow011", 0.32),
+    "f3": (0.0, "asian", "young_asian_female", "ponytail01", "eyebrow012", 0.27),
 }
 
 

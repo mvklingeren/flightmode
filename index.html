@@ -30,6 +30,8 @@
   button:disabled { opacity: .5; cursor: default; }
   select, input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 0; }
   input { width: 7em; }
+  #lid { width: auto; }
+  #settings small { opacity: .75; }
   #lobby { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; width: max-content; max-width: 90vw;
            gap: 10px; padding: 14px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; font-size: 20px; text-align: center; }
   #lobby[hidden], #count:empty { display: none; }
@@ -55,6 +57,9 @@
   <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
   <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
   <label>Face <select id="face"><option>1</option><option>2</option><option>3</option></select></label>
+  <label>Show helmet <input id="lid" type="checkbox" checked></label>
+  <label>Helmet <select id="style"></select></label>
+  <small>In real life, always wear a helmet.</small>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
 <div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
@@ -251,6 +256,54 @@ const model = (look) => (models[look] ??= new GLTFLoader().loadAsync(`riders/${l
 // A rider's body shares the loaded character's meshes and textures: only its own jersey colour is freed.
 const strip = (body) => body?.removeFromParent().traverse((o) => o.material?.name === "jersey" && o.material.dispose());
 
+// Helmets: a shell, the top of a stretched sphere with vents cut through it, and on some a peak, visor or tail. They sit
+// over the skull, the rim at the brow and the back lower than the front, clear of every rider's hair. x is ahead, y up.
+// A vent is [u, from, to, wide]: u goes round the shell (0.5 ahead, 0 behind, 0.25 right), from and to go down it
+// (0 the top, 1 the rim), wide is its width in u.
+function shell(g, color, vents = [], sx = 0.14, sy = 0.11, sz = 0.105, cut = 0.56) {
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  Object.assign(c, { width: 512, height: 128 });
+  x.fillStyle = new THREE.Color(color).getStyle();
+  x.fillRect(0, 0, 512, 128);
+  x.globalCompositeOperation = "destination-out"; // vents are holes
+  for (const [u, from, to, wide] of vents)
+    for (const k of [0, 1]) { // and once more a turn round, for vents across the back
+      x.beginPath();
+      x.roundRect((u + k - wide / 2) * 512, from * 128, wide * 512, (to - from) * 128, 6);
+      x.fill();
+    }
+  const m = add(g, new THREE.SphereGeometry(1, 48, 16, 0, Math.PI * 2, 0, Math.PI * cut), 0xffffff);
+  Object.assign(m.material, { map: new THREE.CanvasTexture(c), alphaTest: 0.5, side: THREE.DoubleSide });
+  m.material.map.colorSpace = THREE.SRGBColorSpace;
+  m.scale.set(sx, sy, sz);
+  return m;
+}
+// n vents side by side round u, `gap` apart.
+const row = (u, n, gap, from, to, wide = gap * 0.55) => Array.from({ length: n }, (_, i) => [u + (i - (n - 1) / 2) * gap, from, to, wide]);
+// A peak over the eyes, `deep` metres long, dipping forward.
+function peak(g, color, deep) {
+  const m = add(g, new THREE.BoxGeometry(deep, 0.006, 0.15), color);
+  m.position.set(0.13 + deep / 3, -0.012, 0);
+  m.rotation.z = -0.25;
+}
+const HELMETS = {
+  Road: (g) => shell(g, 0xf8fafc, [...row(0.5, 5, 0.06, 0.15, 0.6), ...row(0, 5, 0.06, 0.2, 0.7), ...row(0.25, 2, 0.06, 0.35, 0.7), ...row(0.75, 2, 0.06, 0.35, 0.7)]),
+  Aero: (g) => (shell(g, 0x111827, [...row(0.5, 3, 0.05, 0.4, 0.65), ...row(0, 2, 0.06, 0.3, 0.6)], 0.15, 0.105).material.roughness = 0.3),
+  "Time trial": (g) => {
+    shell(g, 0x1d4ed8, [], 0.15, 0.105);
+    const tail = add(g, new THREE.ConeGeometry(0.075, 0.24, 24).rotateZ(Math.PI / 2), 0x1d4ed8); // its point behind
+    tail.position.set(-0.13, 0.02, 0);
+    tail.scale.set(1, 0.8, 1.3);
+    tail.rotation.z = 0.25; // down along the back
+    const visor = add(g, new THREE.SphereGeometry(1, 24, 6, Math.PI - 0.9, 1.8, Math.PI * 0.56, Math.PI * 0.14), 0x0f172a);
+    visor.scale.set(0.155, 0.105, 0.11);
+    visor.material.roughness = 0.2;
+  },
+  Mountain: (g) => (shell(g, 0x4d7c0f, [...row(0.5, 4, 0.07, 0.28, 0.6), ...row(0, 4, 0.07, 0.32, 0.68), ...row(0.25, 2, 0.07, 0.35, 0.65), ...row(0.75, 2, 0.07, 0.35, 0.65)]), peak(g, DARK, 0.07)),
+  Urban: (g) => (shell(g, 0x5eead4, [...row(0.5, 3, 0.07, 0.3, 0.45, 0.025), ...row(0, 3, 0.07, 0.3, 0.45, 0.025)], 0.14, 0.12, 0.11, 0.54), peak(g, 0x5eead4, 0.04)),
+  Race: (g) => shell(g, 0xdc2626, [...row(0.5, 3, 0.09, 0.1, 0.65, 0.06), ...row(0, 3, 0.09, 0.15, 0.7, 0.06), ...row(0.25, 1, 0, 0.3, 0.7, 0.05), ...row(0.75, 1, 0, 0.3, 0.7, 0.05)]),
+};
+
 // One rider on a bike: this page's own, and one more for each other rider in the ride. `kit` is the jersey colour.
 function makeRider(kit = KIT) {
   const bike = new THREE.Group();
@@ -316,13 +369,27 @@ function makeRider(kit = KIT) {
   }
 
   const pedals = [1, -1].map((side) => ({ side, pedal: add(bike, new THREE.BoxGeometry(0.09, 0.014, 0.07), DARK) }));
-  const helmet = add(bike, new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), 0xf8fafc);
-  helmet.scale.set(0.135, 0.115, 0.105);
-  helmet.visible = false; // until there is a head under it
   bike.traverse((o) => (o.castShadow = true));
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, look: null, body: null };
+  const rider = { bike, frames, wheels, pose, dress, wear, look: null, body: null, helmet: "" };
+  let worn = null, crown = null; // the helmet built on this rider; where it sits, once there is a head
+  function wear(name) { // a name in HELMETS, or "" for none
+    if (worn && worn.userData.name !== name) {
+      worn.removeFromParent().traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
+      worn = null;
+    }
+    rider.helmet = name;
+    if (!name || !crown) return;
+    if (!worn) {
+      bike.add((worn = new THREE.Group()));
+      HELMETS[name](worn);
+      worn.userData.name = name;
+      worn.rotation.z = 0.15; // the back comes down lower than the front
+      worn.traverse((o) => (o.castShadow = true));
+    }
+    worn.position.copy(crown);
+  }
   let legs = [];
   const at = (b) => bike.worldToLocal(b.getWorldPosition(v(0, 0))); // where bone b is, on the bike
   function dress(look) {
@@ -362,8 +429,8 @@ function makeRider(kit = KIT) {
         aim(bike, lower, hand, wrist);
         aim(bike, hand, finger, hood.add(v(0.05, -0.01)));
       }
-      helmet.position.copy(at(bone.head)).add(v(0.02, 0.14));
-      // helmet.visible = true; TEMP: helmet off while testing the MakeHuman riders
+      crown = at(bone.head).add(v(-0.01, 0.055)); // over the skull
+      wear(rider.helmet);
       legs = [["r", 1], ["l", -1]].map(([side, sign]) => {
         const [thigh, calf, foot, toe] = ["thigh", "calf", "foot", "ball"].map((n) => bone[`${n}_${side}`]);
         for (const b of [thigh, calf, foot]) b.userData.rest = b.quaternion.clone();
@@ -772,6 +839,16 @@ const gender = $("gender"), face = $("face"), wearing = () => gender.value + fac
   rider.dress(wearing());
   e?.target.blur(); // back to steering
 })();
+const lid = $("lid"), style = $("style"), helmeted = () => (lid.checked ? style.value : ""); // kept for the next ride
+style.append(...Object.keys(HELMETS).map((name) => new Option(name)));
+lid.checked = localStorage.kickrHelmet !== "off";
+style.value = Object.hasOwn(HELMETS, localStorage.kickrHelmetStyle ?? "") ? localStorage.kickrHelmetStyle : "Road";
+(lid.onchange = style.onchange = (e) => {
+  localStorage.kickrHelmet = lid.checked ? "on" : "off";
+  localStorage.kickrHelmetStyle = style.value;
+  rider.wear(helmeted());
+  e?.target.blur();
+})();
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
 const keys = new Set();
 addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
@@ -851,7 +928,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.4-alpha"; // bump with every change to main
+const VERSION = "0.5-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1024,6 +1101,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
     for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
     const wears = LOOKS.includes(m.look) ? m.look : "m1";
     if (o.rider.look !== wears) o.rider.dress(wears);
+    o.rider.wear(Object.hasOwn(HELMETS, String(m.helmet)) ? m.helmet : "");
   });
   room.onPeerLeave(({ peerId }) => {
     if (others.has(peerId)) leave(peerId);
@@ -1040,7 +1118,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), name: me.value };
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
