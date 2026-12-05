@@ -781,18 +781,23 @@ ground.material.onBeforeCompile = (shader) => {
           col = mix(col, ${rgb(0x5f9f48)} * (0.75 + 0.5 * vn(rp, 8.0)), grass);
           lift = (0.012 * (stone - 0.5) * fine + 0.004 * grain) * loose;
           rough = 1.0;
-        } else { // cobbles (kasseien): square 16 cm setts, each row half a sett over; grey, bluish and dark grey ones
-          vec2 q = rp * 6.25;
-          q.x += 0.5 * mod(floor(q.y), 2.0);
-          vec2 c = floor(q), show = vec2(seen(px.x, 0.04), seen(px.y, 0.04)); // gone before a pixel spans half a sett
-          float r = rh(vec2(c.x, mod(c.y, SECTION * 6.25))), each = show.x * show.y;
-          vec2 t = mix(vec2(0.85), smoothstep(vec2(0.003), 0.022 + px, (0.5 - abs(fract(q) - 0.5)) / 6.25), show); // 0 in the joint, 1 on the sett
-          float top = t.x * t.y;
-          vec3 grey = ${rgb(0x8b8d8f)}, blue = ${rgb(0x67788c)}, dark = ${rgb(0x45484d)};
-          vec3 sett = mix(0.4 * grey + 0.3 * blue + 0.3 * dark, (r < 0.4 ? grey : r < 0.7 ? blue : dark) * (1.0 + 0.3 * (fract(r * 17.0) - 0.5)), each);
-          col = mix(${rgb(0x2b2a28)}, sett, top) * (1.0 + 0.3 * grain + 0.15 * blot);
-          rough = mix(1.0, 0.55, top); // worn smooth on top
-          lift = 0.014 * top + 0.006 * r * each;
+        } else { // cobbles (kasseien): dark granite setts in courses 12.5 cm deep across the road, nearly square, with the odd red one
+          float y = rp.y * 8.0 + 0.12 * (vn(rp, 2.0) - 0.5), row = mod(floor(y), SECTION * 8.0); // the courses wander a little
+          float u = rp.x * 8.0 + 7.0 * rh(vec2(row, 3.0)), i = floor(u), each = seen(far, 0.035), rad = 0.012;
+          #define JOINT(n) ((n) + 0.25 * (rh(vec2(n, row)) - 0.5)) // where sett n starts: they are 9 to 16 cm wide
+          float a = JOINT(i), b = JOINT(i + 1.0);
+          if (u < a) { b = a; i -= 1.0; a = JOINT(i); } else if (u > b) { a = b; i += 1.0; b = JOINT(i + 1.0); }
+          float r = rh(vec2(i * 3.0 + 1.0, row + 7777.0));
+          vec2 at = vec2(0.125 * (u - 0.5 * (a + b)), 0.125 * (fract(y) - 0.5)); // this spot from the sett's middle, m
+          vec2 d = abs(at) - vec2(0.0625 * (b - a), 0.0625) + rad + 0.003 + 0.004 * vn(rp, 6.0); // joints about 1 cm wide
+          float deep = rad - length(max(d, 0.0)) - min(max(d.x, d.y), 0.0) + 0.005 * (vn(rp, 24.0) - 0.5); // m inside its chipped, rounded edge
+          float t = clamp(deep / rad, 0.0, 1.0), dome = t * (2.0 - t);
+          vec3 c0 = ${rgb(0x74767a)}, c1 = ${rgb(0x5d636b)}, c2 = ${rgb(0x4b4d52)};
+          vec3 sett = fract(r * 41.0) < 0.06 ? ${rgb(0x80625a)} : r < 0.45 ? c0 : r < 0.75 ? c1 : c2;
+          sett *= (1.0 + 0.35 * (fract(r * 17.0) - 0.5)) * (0.85 + 0.2 * dome) * (1.0 + 0.2 * (vn(rp, 12.0) - 0.5));
+          col = mix((0.45 * c0 + 0.3 * c1 + 0.25 * c2) * 0.85, mix(${rgb(0x3d382b)}, sett, smoothstep(0.0, 0.2, t)), each) * (1.0 + 0.65 * grain + 0.15 * blot);
+          rough = mix(0.8, mix(1.0, 0.7, dome), each);
+          lift = each * dome * (0.008 + 0.004 * (fract(r * 29.0) - 0.5)); // some sit a little lower
         }
         if (kind == 1 || kind == 3) col = mix(col, ${rgb(0x7a6a4f)}, 0.85 * (1.0 - smoothstep(0.0, 0.35, edge + 0.5 * (vn(rp, 1.5) - 0.5)))); // dirt over a crumbling edge
         diffuseColor.rgb = mix(col, ${rgb(0xeeeee6)} * (1.0 + 0.3 * grain), paint);
