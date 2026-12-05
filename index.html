@@ -885,6 +885,33 @@ scatter(kit(paint(0x5b4632, cyl(0.09, 0.12, 7.5)), paint(0x5b4632, box(1.8, 0.1,
 scatter(paint(0x1f2937, rod(0.03, 0.03)), 50, 2, (g, j) => wired(g * 50) && wired(g * 50 + 50) && // a wire needs a pole at both ends
   { s: g * 50, off: j ? -4.8 : -6.4, lift: 7.05, aim: [g * 50 + 50, j ? -4.8 : -6.4, 7.05] });
 scatter(kit(paint(0xf4f4f4, box(0.18, 0.9, 0.12)), paint(0xd62828, box(0.19, 0.18, 0.13, 0.88))), 100, 1, (g) => ({ s: g * 100, off: 4.4, yaw: along(g * 100) })); // a post every 100 m
+// Feather flags line the road from the start and on a stretch now and then, the brands taking turns: [name, ink, cloth, trailing stripe].
+// shortcut: made-up brands with the name alone, swap FLAGS (and draw a logo) when the real branding is settled
+const FLAGS = [["BRAXO", "#e2001a", "#f8fafc", "#2563eb"], ["ePedal Works", "#f8fafc", "#0e9aa7", "#0e9aa7"]];
+const flagged = (s) => (s > 0 && s < 200) || drift(s / 500, 95) > 0.62;
+console.assert(flagged(100) && [...Array(200)].some((_, i) => !flagged(i * 50)), "flagged self-check: at the start, and it comes and goes");
+const mast = paint(0x1f2937, cyl(0.02, 0.025, 3.8));
+mast.attributes.uv.array.fill(0.02); // a spot of plain cloth, so the name is not drawn on the mast
+const sail = paint(0xffffff, new THREE.ShapeGeometry(new THREE.Shape().moveTo(0, 0).lineTo(0, 0.86).quadraticCurveTo(0.02, 1, 0.5, 1)
+  .quadraticCurveTo(1, 1, 1, 0.84).lineTo(0.72, 0.08).closePath()).scale(0.85, 3.6, 1).translate(0, 0.7, 0)); // drawn 1 x 1, so its uv is the whole cloth
+FLAGS.forEach(([name, ink, cloth, stripe], k) => {
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  Object.assign(c, { width: 128, height: 512 });
+  g.fillStyle = cloth;
+  g.fillRect(0, 0, 128, 512);
+  g.fillStyle = stripe;
+  g.fillRect(104, 0, 24, 512);
+  g.translate(56, 270);
+  g.rotate(-Math.PI / 2); // the name reads up the flag
+  Object.assign(g, { font: "700 60px system-ui, sans-serif", textAlign: "center", textBaseline: "middle", fillStyle: ink });
+  g.fillText(name, 0, 0, 360);
+  const map = Object.assign(new THREE.CanvasTexture(c), { colorSpace: THREE.SRGBColorSpace });
+  scatter(kit(mast, sail), 15, 2, (g, j) => { // one each side every 15 m, facing riders coming up the road
+    const s = g * 15 + 7;
+    return ((g + j) & 1) === k && flagged(s) && { s, off: j ? 4.9 : -5.4, yaw: along(s) };
+  }, true).material = new THREE.MeshStandardMaterial({ map, vertexColors: true, side: THREE.DoubleSide, roughness: 0.9,
+    emissive: 0x666666, emissiveMap: map }); // the evening sun shines through the cloth from behind, or a white flag would be grey
+});
 const WALLS = [[0.7, 0.22, 0.17], [0.9, 0.86, 0.78], [0.42, 0.3, 0.22]];
 scatter(kit(paint(0xffffff, box(8, 4, 13)), // barn: the roof is a three-sided cylinder on its side
   paint(0x666666, new THREE.CylinderGeometry(5.1, 5.1, 13.8, 3).rotateX(-Math.PI / 2).scale(1, 0.42, 1).translate(0, 5.05, 0))), 200, 1, (g) => {
@@ -1158,7 +1185,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.13-alpha"; // bump with every change to main
+const VERSION = "0.14-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
