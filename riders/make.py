@@ -1,4 +1,4 @@
-# Builds the six riders with MPFB (MakeHuman for Blender) and exports each as riders/<name>.glb.
+# Builds the riders with MPFB (MakeHuman for Blender) and exports each as riders/<name>.glb.
 # Needs Blender with the MPFB extension and the "MakeHuman system assets" pack (CC0), then:
 #   Blender -b -P riders/make.py -- riders
 import sys, os, bpy, bmesh
@@ -12,9 +12,15 @@ RIDERS = {
     "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.3),
     "m2": (1.0, "african", "young_african_male", "short04", "eyebrow004", 0.32),
     "m3": (1.0, "asian", "young_asian_male", "short03", "eyebrow007", 0.27),
+    "m4": (1.0, "caucasian", "young_caucasian_male2", "short01", "eyebrow002", 0.28),
+    "m5": (1.0, "african", "middleage_african_male", "short04", "eyebrow005", 0.33),
+    "m6": (1.0, "caucasian", "middleage_caucasian_male", "short03", "eyebrow003", 0.32),
     "f1": (0.0, "caucasian", "young_caucasian_female", "ponytail01", "eyebrow010", 0.3),
     "f2": (0.0, "african", "young_african_female", "braid01", "eyebrow011", 0.32),
     "f3": (0.0, "asian", "young_asian_female", "ponytail01", "eyebrow012", 0.27),
+    "f4": (0.0, "caucasian", "young_caucasian_female2", "bob01", "eyebrow009", 0.28),
+    "f5": (0.0, "asian", "middleage_asian_female", "long01", "eyebrow008", 0.32),
+    "f6": (0.0, "caucasian", "middleage_caucasian_female", "bob02", "eyebrow006", 0.31),
 }
 
 
@@ -22,7 +28,7 @@ def build(name, gender, race, skin, hair, brows, weight):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     c, a, s = RACE[race]
     info = {
-        "phenotype": {"gender": gender, "age": 0.45, "muscle": 0.6, "weight": weight, "proportions": 0.6, "height": 0.5,
+        "phenotype": {"gender": gender, "age": 0.65 if skin.startswith("middleage") else 0.45, "muscle": 0.6, "weight": weight, "proportions": 0.6, "height": 0.5,
                       "cupsize": 0.45, "firmness": 0.6, "race": {"caucasian": c, "african": a, "asian": s}},
         "rig": "game_engine", "eyes": "low-poly.mhclo", "eyebrows": brows + ".mhclo", "eyelashes": "eyelashes02.mhclo",
         "hair": hair + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "targets": [], "clothes": ["shoes05.mhclo"],
@@ -70,40 +76,34 @@ def plain(name, rgb):
     return m
 
 
-# The kit is painted on the skin. Each vertex belongs to the arm, leg or trunk whose bone moves it most, and each
-# hem is a flat cut: the sleeve part way down the upper arm, the shorts part way down the thigh, the waist level.
-# The page colours the jersey per rider.
-def paint_kit(body):
+# The page draws the kit on the skin. Each vertex gets _KIT: how far it is inside the jersey's hems and inside the
+# shorts' hems, in metres, negative outside. The page cuts at 0 for every pixel, so the hems come out as clean lines.
+# A vertex belongs to the arm, leg or trunk whose bone moves it most: the sleeve ends part way down the upper arm, the
+# shorts part way down the thigh, the jersey meets the shorts at the waist and stops at the collar.
+def mark_kit(body):
     rig = body.parent
-    slot = {}
-    for k, m in {"jersey": plain("jersey", (1, 1, 1)), "shorts": plain("shorts", (0.013, 0.02, 0.035))}.items():
-        body.data.materials.append(m)
-        slot[k] = len(body.data.materials) - 1
     names = {g.index: g.name for g in body.vertex_groups}
     bones = {b.name: (rig.matrix_world @ b.head_local, rig.matrix_world @ b.tail_local) for b in rig.data.bones}
-    waist = bones["spine_01"][0].z
+    waist, collar = bones["spine_01"][0].z, bones["neck_01"][0].z + 0.01
 
-    def along(name, p):
+    def inside(name, p, upto):  # metres from bone `name`'s hem at `upto` of its length, toward its head
         a, b = bones[name]
-        return (p - a).dot(b - a) / (b - a).length_squared
+        return (upto - (p - a).dot(b - a) / (b - a).length_squared) * (b - a).length
 
-    def region(v):
+    def kit(v):
         g = max((e for e in v.groups if names.get(e.group) in bones), key=lambda e: e.weight, default=None)  # bones only, not MPFB's own groups
         name, p = names[g.group] if g else "", body.matrix_world @ v.co
         if name.startswith(("upperarm_", "lowerarm_", "hand_", "thumb_", "index_", "middle_", "ring_", "pinky_")):
-            return "jersey" if along("upperarm_" + name[-1], p) < 0.45 else None
+            return inside("upperarm_" + name[-1], p, 0.45), -1
         if name.startswith(("thigh_", "calf_", "foot_", "ball_")):
-            return "shorts" if along("thigh_" + name[-1], p) < 0.7 else None
+            return -1, inside("thigh_" + name[-1], p, 0.7)
         if name.startswith(("spine_", "clavicle_", "pelvis")):
-            return "jersey" if p.z > waist else "shorts"
-        return None
+            return min(p.z - waist, collar - p.z), waist - p.z
+        return collar - p.z, -1  # neck and head
 
-    regions = [region(v) for v in body.data.vertices]
-    for f in body.data.polygons:
-        votes = [regions[i] for i in f.vertices]
-        best = max(set(votes), key=votes.count)
-        if best:
-            f.material_index = slot[best]
+    attr = body.data.attributes.new("_KIT", "FLOAT2", "POINT")
+    for v in body.data.vertices:
+        attr.data[v.index].vector = kit(v)
 
 
 def export(name):
@@ -114,10 +114,10 @@ def export(name):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, name + ".glb"), export_format="GLB", use_selection=True,
                               export_skins=True, export_animations=False, export_morph=False, export_yup=True,
-                              export_image_format="WEBP", export_image_quality=80)
+                              export_image_format="WEBP", export_image_quality=80, export_attributes=True)
 
 
 for name, args in RIDERS.items():
     body = build(name, *args)
-    paint_kit(body)
+    mark_kit(body)
     export(name)

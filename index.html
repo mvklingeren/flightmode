@@ -54,9 +54,11 @@
   <div><dt>Grade % (hill + Click)</dt><dd><span id="grade">0.0</span> <small id="gear">+0.0</small></dd></div>
 </dl><button id="cog" popovertarget="settings" aria-label="Settings">&#9881;&#xFE0E;</button></div>
 <div id="settings" popover>
-  <label>Bike <select id="bike"><option value="generic">Generic</option><option value="aero">Aero</option></select></label>
+  <label>Bike <select id="bike"><option value="aero">Aero</option><option value="generic">Generic</option></select></label>
+  <label>Bike color <select id="coat"></select></label>
   <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
-  <label>Face <select id="face"><option>1</option><option>2</option><option>3</option></select></label>
+  <label>Face <select id="face"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+  <label>Jersey <select id="jersey"></select></label>
   <label>Show helmet <input id="lid" type="checkbox" checked></label>
   <label>Helmet <select id="style"></select></label>
   <small>In real life, always wear a helmet.</small>
@@ -256,23 +258,65 @@ const REAR = v(-0.5, 0.34), FRONT = v(0.5, 0.34), BB = v(-0.08, 0.28), CLUSTER =
 const HEAD_TOP = v(0.31, 0.84), HEAD_BOTTOM = v(0.35, 0.72), BAR = v(0.42, 0.9);
 const HIP = v(-0.25, 0.97), HEAD = v(0.3, 1.55);
 const CRANK = 0.17, LEG = 0.81; // LEG: hip to ankle, every rider is scaled to it
-const FRAME = 0xe11d48, DARK = 0x1e293b, METAL = 0xb6c2d1, KIT = 0x0d9488;
+const FRAME = 0xe11d48, DARK = 0x1e293b, METAL = 0xb6c2d1;
 const z = (p, dz) => v(p.x, p.y, dz);
 
-// Riders are MakeHuman characters (CC0) that riders/make.py builds in Blender: m1-m3 and f1-f3. Each is loaded once,
+// Riders are MakeHuman characters (CC0) that riders/make.py builds in Blender: m1-m6 and f1-f6. Each is loaded once,
 // then cloned for every rider who picked it.
-const LOOKS = ["m1", "m2", "m3", "f1", "f2", "f3"], models = {};
+const LOOKS = ["m", "f"].flatMap((g) => [1, 2, 3, 4, 5, 6].map((n) => g + n)), models = {};
 const model = (look) => (models[look] ??= new GLTFLoader().loadAsync(`riders/${look}.glb`).then(({ scene }) => {
   scene.traverse((o) => {
     if (!o.isMesh) return;
-    if (o.material.transparent) Object.assign(o.material, { alphaTest: 0.5, transparent: false }); // hair, brows, lashes: cut out, no sorting
+    // Hair, brows and lashes are cut out rather than blended, so nothing needs sorting. They must write depth again
+    // (the loader turns that off for blending), or skin drawn after them covers them.
+    if (o.material.transparent) Object.assign(o.material, { alphaTest: 0.5, transparent: false, depthWrite: true });
     o.castShadow = true;
     o.frustumCulled = false; // its bounds are for the standing pose, not on the bike
   });
   return scene;
 }));
-// A rider's body shares the loaded character's meshes and textures: only its own jersey colour is freed.
-const strip = (body) => body?.removeFromParent().traverse((o) => o.material?.name === "jersey" && o.material.dispose());
+// A rider's body shares the loaded character's meshes and textures: only its own kitted skin is freed.
+const strip = (body) => body?.removeFromParent().traverse((o) => o.material?.userData.kit && o.material.dispose());
+// `name` if it is one of `table`'s, else `fallback`: for settings kept between rides, and what other riders send.
+const named = (table, name, fallback) => (Object.hasOwn(table, String(name)) ? name : fallback);
+
+// Jerseys: [colour, second colour, pattern]. kitted() draws the patterns.
+const JERSEYS = {
+  Teal: [0x0d9488, 0x0d9488, 0], Hoops: [0xf8fafc, 0x2563eb, 1], "Chest band": [0xf8fafc, 0xdc2626, 2],
+  Sash: [0x111827, 0xfacc15, 3], "Polka dots": [0xf8fafc, 0xdc2626, 4], Pinstripes: [0x1e3a8a, 0xf8fafc, 5],
+  Chevrons: [0xf97316, 0x111827, 6], Fade: [0x7c3aed, 0xec4899, 7], Sleeves: [0xfacc15, 0x111827, 8],
+};
+const PAINTS = { Blue: 0x1d4ed8, Red: 0xe11d48, Black: 0x111827, White: 0xe2e8f0, Yellow: 0xfacc15, Green: 0x16a34a, Orange: 0xf97316, Pink: 0xec4899 };
+const SHORTS = { value: new THREE.Color(0x0f172a) };
+// The body's skin with the kit drawn over it. Per vertex _KIT says how far inside the jersey's and the shorts' hems it
+// is, and each pixel past 0 gets that kit, so hems are clean lines. Patterns are laid out on the standing body
+// (position: x across, y up from the feet, in metres) and measured up to the neck, kitNeck high. `kit` holds the uniforms.
+function kitted(skin, kit) {
+  const m = skin.clone();
+  m.userData.kit = kit;
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, kit, { kitShorts: SHORTS });
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec2 _kit;\nvarying vec2 vKit;\nvarying vec3 vRest;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKit = _kit;\nvRest = position;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vKit;\nvarying vec3 vRest;\nuniform vec3 kitBase, kitAccent, kitShorts;\nuniform int kitPattern;\nuniform float kitNeck;")
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        if (vKit.x > 0.0) {
+          vec3 p = vRest;
+          float h = p.y / kitNeck;
+          bool second = kitPattern == 1 ? fract(p.y * 8.0) < 0.5 // hoops
+            : kitPattern == 2 ? h > 0.84 && h < 0.9 // chest band
+            : kitPattern == 3 ? abs(p.x - (h - 0.88) * 1.4) < 0.06 // sash, shoulder to hip
+            : kitPattern == 4 ? length(fract(p.xy * 18.0) - 0.5) < 0.22 // polka dots
+            : kitPattern == 5 ? fract(p.x * 30.0) < 0.15 // pinstripes
+            : kitPattern == 6 ? fract((h + abs(p.x)) * 10.0) < 0.5 // chevrons
+            : kitPattern == 8 && abs(p.x) > 0.18; // sleeves
+          diffuseColor.rgb = kitPattern == 7 ? mix(kitBase, kitAccent, smoothstep(0.6, 0.95, h)) : second ? kitAccent : kitBase;
+        } else if (vKit.y > 0.0) diffuseColor.rgb = kitShorts;`);
+  };
+  return m;
+}
 
 // Helmets: a shell, the top of a stretched sphere with vents cut through it, and on some a peak, visor or tail. They sit
 // over the skull, the rim at the brow and the back lower than the front, clear of every rider's hair. x is ahead, y up.
@@ -322,19 +366,20 @@ const HELMETS = {
   Race: (g) => shell(g, 0xdc2626, [...row(0.5, 3, 0.09, 0.1, 0.65, 0.06), ...row(0, 3, 0.09, 0.15, 0.7, 0.06), ...row(0.25, 1, 0, 0.3, 0.7, 0.05), ...row(0.75, 1, 0, 0.3, 0.7, 0.05)]),
 };
 
-// One rider on a bike: this page's own, and one more for each other rider in the ride. `kit` is the jersey colour.
-function makeRider(kit = KIT) {
+// One rider on a bike: this page's own, and one more for each other rider in the ride.
+function makeRider() {
   const bike = new THREE.Group();
   bike.rotation.order = "YZX"; // lean (x) first, then pitch (z), then heading (y)
   bike.rotation.y = Math.PI / 2;
   // Two frames share the rider and drivetrain: round tubes, or deep flat-sided aero tubes on deep rims.
-  const wheels = [];
+  const wheels = [], coats = []; // coats: the frames' painted tubes
   function buildBike(aero) {
     const g = new THREE.Group(), paint = aero ? 0x1d4ed8 : FRAME;
     // Round frames use radius r tapering to r1. Aero tubes are blades: `deep` in the side view, `wide` across.
     const part = (a, b, color, r, r1, deep, wide = 0.012) => {
       const m = place(aero ? tube(g, color, 1) : tube(g, color, r, r1), a, b);
       if (aero) m.scale.set(deep, m.scale.y, wide);
+      if (color === paint) coats.push(m.material);
     };
     const stays = aero ? BB.clone().lerp(CLUSTER, 0.6) : CLUSTER; // aero seatstays join lower down
     part(BB, CLUSTER, paint, 0.02, 0.017, 0.03);
@@ -390,7 +435,17 @@ function makeRider(kit = KIT) {
   bike.traverse((o) => (o.castShadow = true));
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, wear, look: null, body: null, helmet: "" };
+  const rider = { bike, frames, wheels, pose, dress, wear, jersey, coat, look: null, body: null, helmet: "" };
+  const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 } };
+  function jersey(name) { // a name in JERSEYS
+    const [base, accent, pattern] = JERSEYS[name];
+    kit.kitBase.value.set(base);
+    kit.kitAccent.value.set(accent);
+    kit.kitPattern.value = pattern;
+  }
+  function coat(name) { // a name in PAINTS
+    for (const m of coats) m.color.set(PAINTS[name]);
+  }
   let worn = null, crown = null; // the helmet built on this rider; where it sits, once there is a head
   function wear(name) { // a name in HELMETS, or "" for none
     if (worn && worn.userData.name !== name) {
@@ -418,12 +473,13 @@ function makeRider(kit = KIT) {
       const body = (rider.body = SkeletonUtils.clone(source)), bone = {};
       body.traverse((o) => {
         if (o.isBone) bone[o.name] = o;
-        if (o.material?.name === "jersey") (o.material = o.material.clone()).color.set(kit);
+        if (o.material?.name.endsWith(".body")) o.material = kitted(o.material, kit);
       });
       // Facing ahead with the hips over the saddle, scaled so its legs are LEG long.
       body.updateMatrixWorld(true);
       const p = (name) => bone[name].getWorldPosition(v(0, 0)), hips = p("thigh_l").add(p("thigh_r")).multiplyScalar(0.5);
       const s = LEG / (p("thigh_l").distanceTo(p("calf_l")) + p("calf_l").distanceTo(p("foot_l")));
+      kit.kitNeck.value = p("neck_01").y; // standing, as the mesh is
       const upright = bone.head.getWorldQuaternion(new THREE.Quaternion());
       body.scale.setScalar(s);
       body.rotation.y = Math.PI / 2;
@@ -844,14 +900,14 @@ addEventListener("resize", resize);
 resize();
 
 const $ = (id) => document.getElementById(id);
-const pick = $("bike"); // open the page with #aero to start on the aero bike
-pick.value = location.hash === "#aero" ? "aero" : "generic";
+const pick = $("bike"); // open the page with #generic to start on the generic bike
+pick.value = location.hash === "#generic" ? "generic" : "aero";
 (pick.onchange = () => {
   for (const [name, frame] of Object.entries(frames)) frame.visible = name === pick.value;
   pick.blur(); // or the next A / G keypress would change the bike instead of steering
 })();
 const gender = $("gender"), face = $("face"), wearing = () => gender.value + face.value; // kept for the next ride
-[gender.value, face.value] = LOOKS.includes(localStorage.kickrLook) ? localStorage.kickrLook : "m1";
+[gender.value, face.value] = LOOKS.includes(localStorage.kickrLook) ? localStorage.kickrLook.split("") : ["m", "1"];
 (gender.onchange = face.onchange = (e) => {
   localStorage.kickrLook = wearing();
   rider.dress(wearing());
@@ -860,11 +916,23 @@ const gender = $("gender"), face = $("face"), wearing = () => gender.value + fac
 const lid = $("lid"), style = $("style"), helmeted = () => (lid.checked ? style.value : ""); // kept for the next ride
 style.append(...Object.keys(HELMETS).map((name) => new Option(name)));
 lid.checked = localStorage.kickrHelmet !== "off";
-style.value = Object.hasOwn(HELMETS, localStorage.kickrHelmetStyle ?? "") ? localStorage.kickrHelmetStyle : "Road";
+style.value = named(HELMETS, localStorage.kickrHelmetStyle, "Road");
 (lid.onchange = style.onchange = (e) => {
   localStorage.kickrHelmet = lid.checked ? "on" : "off";
   localStorage.kickrHelmetStyle = style.value;
   rider.wear(helmeted());
+  e?.target.blur();
+})();
+const shirt = $("jersey"), coat = $("coat"); // kept for the next ride
+shirt.append(...Object.keys(JERSEYS).map((name) => new Option(name)));
+coat.append(...Object.keys(PAINTS).map((name) => new Option(name)));
+shirt.value = named(JERSEYS, localStorage.kickrJersey, "Teal");
+coat.value = named(PAINTS, localStorage.kickrPaint, "Blue");
+(shirt.onchange = coat.onchange = (e) => {
+  localStorage.kickrJersey = shirt.value;
+  localStorage.kickrPaint = coat.value;
+  rider.jersey(shirt.value);
+  rider.coat(coat.value);
   e?.target.blur();
 })();
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
@@ -946,7 +1014,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.6-alpha"; // bump with every change to main
+const VERSION = "0.7-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1102,8 +1170,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
         if (Math.abs(m.s - ridden) + 10 > Math.abs(f.s - ridden)) return;
         leave(far);
       }
-      const hue = ([...peerId].reduce((h, c) => h + c.charCodeAt(0), 0) * 0.618) % 1;
-      o = { rider: makeRider(new THREE.Color().setHSL(hue, 0.75, 0.42)), s: m.s, lane: m.lane, angle: 0 };
+      o = { rider: makeRider(), s: m.s, lane: m.lane, angle: 0 };
       world.add(o.rider.bike);
       others.set(peerId, o);
     }
@@ -1119,7 +1186,9 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
     for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
     const wears = LOOKS.includes(m.look) ? m.look : "m1";
     if (o.rider.look !== wears) o.rider.dress(wears);
-    o.rider.wear(Object.hasOwn(HELMETS, String(m.helmet)) ? m.helmet : "");
+    o.rider.wear(named(HELMETS, m.helmet, ""));
+    o.rider.jersey(named(JERSEYS, m.jersey, "Teal"));
+    o.rider.coat(named(PAINTS, m.paint, "Blue"));
   });
   room.onPeerLeave(({ peerId }) => {
     if (others.has(peerId)) leave(peerId);
@@ -1136,7 +1205,7 @@ if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ jo
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), name: me.value };
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), jersey: shirt.value, paint: coat.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
