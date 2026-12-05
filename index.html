@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tailwind</title>
+<title>Flightmode</title>
 <!-- Serve over localhost (Web Bluetooth needs a secure context): python3 -m http.server 8777
      Ride together: everyone opens the same address ending in ?ride=<name of the ride> and types their own name.
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
@@ -773,7 +773,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.2-alpha"; // bump with every change to main
+const VERSION = "0.3-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -784,7 +784,7 @@ const show = (name, text) => {
 };
 const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
   ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"]];
-show("Tailwind", `version ${VERSION} · type /help`);
+show("Flightmode", `version ${VERSION} · type /help`);
 let send = () => {}; // a ride replaces this with passing the line on to the other riders
 const spoke = []; // when this rider sent a line
 const quit = () => {

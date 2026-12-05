@@ -4,7 +4,7 @@ Notes for AI agents working in this repo.
 
 ## What this is
 
-Tailwind is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN, has no build step and no asset files.
+Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN, has no build step and no asset files.
 
 ## This repo is public and live
 
