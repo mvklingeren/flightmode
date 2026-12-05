@@ -1020,6 +1020,24 @@ function leave(id) {
   bike.traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
   others.delete(id);
 }
+// A test rider for a demo ride (/add in the chat): just ahead, on a start-grid spot so a bunch does not stand inside itself,
+// at this rider's W / S speed give or take 5 % and slowed on climbs the same way, in a random look and kit. It lives on
+// this page only, and a reload clears it.
+let tests = 0;
+const any = (list) => list[Math.floor(Math.random() * list.length)];
+function addTest() {
+  const [s, toLane] = grid(tests++), o = { rider: makeRider(), name: `Test ${tests}`, s: ridden + 3 - s, lane: toLane, toLane, angle: 0,
+    road: (cruise / 3.6) * (0.95 + Math.random() * 0.1), v: 0, cadence: 85, heard: Infinity }; // heard: never silent, so never dropped
+  o.to = o.s;
+  o.rider.frames[any(["aero", "generic"])].visible = false;
+  o.rider.dress(any(LOOKS));
+  o.rider.wear(any(Object.keys(HELMETS)));
+  o.rider.jersey(any(Object.keys(JERSEYS)));
+  o.rider.coat(any(Object.keys(PAINTS)));
+  o.rider.bike.add((o.tag = tag(o.name)));
+  world.add(o.rider.bike);
+  others.set(`test${tests}`, o);
+}
 // The riders around rider `id` on the road: up to n/2 places ahead and n/2 behind, with that rider's place in the ride
 // (1 = in front) and the ride's size. `riders` is peer id -> { s }. Going by place rather than distance makes it mutual:
 // whoever is on my list has me on theirs, so everyone is shown exactly the riders they send to.
@@ -1044,7 +1062,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.8-alpha"; // bump with every change to main
+const VERSION = "0.10-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1054,7 +1072,8 @@ const show = (name, text) => {
   if (lines.children.length > 12) lines.firstChild.remove();
 };
 const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
-  ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"]];
+  ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"],
+  ["/add 5", "adds test riders, until a trainer is connected"]];
 show("Flightmode", `version ${VERSION} · type /help`);
 let send = () => {}; // a ride replaces this with passing the line on to the other riders
 const spoke = []; // when this rider sent a line
@@ -1066,7 +1085,8 @@ field.onkeydown = (e) => {
   if (e.key === "Escape") quit();
   if (e.key !== "Enter" || e.isComposing || field.readOnly) return;
   // "/" opens the field without landing in it, so typing /help leaves "help" there
-  const text = tidy(field.value), now = performance.now(), help = /^\/?help$/i.test(text), ms = text && !help && pause(spoke, now);
+  const text = tidy(field.value), now = performance.now(), help = /^\/?help$/i.test(text), add = /^\/?add(?:\s+(\d+))?$/i.exec(text);
+  const ms = text && !help && !add && pause(spoke, now);
   if (ms) { // too many: the field says so, and gets the line back when it may go
     field.value = "wait...";
     field.readOnly = true;
@@ -1074,7 +1094,12 @@ field.onkeydown = (e) => {
     return;
   }
   if (help) for (const [key, what] of HELP) show(key, what);
-  else if (text) {
+  else if (add && !demo) show("Flightmode", "test riders are for a demo ride, before a trainer is connected");
+  else if (add) {
+    const n = Math.min(SHOWN, +(add[1] ?? 1));
+    for (let i = 0; i < n; i++) addTest();
+    show("Flightmode", `${n} test rider${n === 1 ? "" : "s"} added`);
+  } else if (text) {
     spoke.push(now);
     send(text);
     show(me.value, text);
@@ -1311,6 +1336,10 @@ const frame = (now) => {
     if (now - o.heard > 5000) { // silent for 5 s: gone, even if the connection has not noticed yet
       leave(id);
       continue;
+    }
+    if (o.road) { // a test rider: road m/s, as route metres per second here, or it races along a mountain leg 5 m of road per metre of route
+      const wide = Math.hypot(1, roadDX(o.s)), rise = roadDY(o.s);
+      o.v = waiting ? 0 : (o.road * (1 - (3 * rise) / wide)) / Math.hypot(wide, rise);
     }
     o.to += o.v * dt; // between updates they carry on at their last speed
     o.s += o.v * dt + (o.to - o.s) * Math.min(1, dt * 4);
