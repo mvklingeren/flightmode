@@ -24,6 +24,7 @@
   #grip { cursor: move; touch-action: none; user-select: none; }
   #settings:popover-open { display: flex; flex-direction: column; gap: 6px; }
   #settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  #settings label[hidden] { display: none; }
   #hud div { text-align: center; }
   #hud dt { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
   #hud dd { margin: 0; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -84,6 +85,7 @@
   <label>Bike color <select id="coat"></select></label>
   <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
   <label>Face <select id="face"></select></label>
+  <label hidden>Hair <select id="hair"></select></label>
   <label>Mood <select id="mood"></select></label>
   <label>Jersey <select id="jersey"></select></label>
   <label>Shorts color <select id="shorts"></select></label>
@@ -319,14 +321,19 @@ const LOOKS = "m1 m2 m3 m4 m5 m6 f1 f2 f3 f4 f5 f6 f7 f8".split(" "), models = {
 const model = (look) => (models[look] ??= new GLTFLoader().loadAsync(`riders/${look}.glb`).then(({ scene }) => {
   scene.traverse((o) => {
     if (!o.isMesh) return;
-    // Hair, brows and lashes are cut out rather than blended, so nothing needs sorting. They must write depth again
-    // (the loader turns that off for blending), or skin drawn after them covers them.
-    if (o.material.transparent) Object.assign(o.material, { alphaTest: 0.5, transparent: false, depthWrite: true });
+    // Hair, brows and lashes are cut out rather than blended, so nothing needs sorting; alpha to coverage softens the cut
+    // with the antialiasing, or thin strands vanish. They must write depth again (the loader turns that off for
+    // blending), or skin drawn after them covers them.
+    if (o.material.transparent) Object.assign(o.material, { alphaTest: 0.5, alphaToCoverage: true, transparent: false, depthWrite: true });
     o.castShadow = true;
     o.frustumCulled = false; // its bounds are for the standing pose, not on the bike
   });
   return scene;
 }));
+// A rider file may hold several hairstyles. Hair is the meshes with _SIDE, named by their material, "<look>.<style>",
+// with ".spare" after a style worn only when picked.
+const HAIRS = { ponytail01: "Ponytail", braid01: "Braid", bob01: "Bob", bob02: "Straight bob", long01: "Long" };
+const hairstyle = (o) => o.material.name.split(".")[1], spare = (o) => o.material.name.endsWith(".spare");
 // A rider's body shares the loaded character's meshes and textures: only its own kitted skin is freed.
 const strip = (body) => body?.removeFromParent().traverse((o) => o.material?.userData.kit && o.material.dispose());
 // `name` if it is one of `table`'s, else `fallback`: for settings kept between rides, and what other riders send.
@@ -458,21 +465,32 @@ const HELMETS = { // each builds its helmet in g, lacquered in `color`
 };
 // A rider's hair with the part a helmet covers left out, as pressed flat under it; a braid or tail hanging out behind,
 // clear of the shell and low on it, stays. `lid` holds the uniforms: lidFrame takes the hair to the helmet's own
-// unit ball, lidCut is the helmet's `cut`, 0 for no helmet.
-function capped(hair, lid) {
+// unit ball, lidCut is the helmet's `cut`, 0 for no helmet. Hair `sided` (with _SIDE, see riders/make.py) fades out
+// toward the long sides of each strip it is made of, over FRAY metres or less than half the strip, so no straight strip
+// edge shows: alpha to coverage turns the fade into a fine see-through stipple.
+const FRAY = 0.008;
+function capped(hair, lid, sided) {
   const m = hair.clone();
   m.userData.kit = lid; // freed with the kitted skin
+  m.customProgramCacheKey = () => (sided ? "sided" : ""); // the same onBeforeCompile makes two programs
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, lid);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nuniform mat4 lidFrame;\nvarying vec3 vLid;")
       .replace("#include <skinning_vertex>", "#include <skinning_vertex>\nvLid = (lidFrame * vec4(transformed, 1.0)).xyz;");
+    if (sided) shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec2 _side;\nvarying vec2 vSide;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSide = _side;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform float lidCut;\nvarying vec3 vLid;")
       .replace("#include <map_fragment>", `#include <map_fragment>
         float behind = 0.5 - 0.5 * vLid.x / max(length(vLid.xz), 1e-4);
         bool clear = vLid.x < 0.0 && vLid.y < -0.2 && length(vLid) > 1.25;
         if (lidCut > 0.0 && !clear && acos(normalize(vLid).y) < PI * (lidCut + ${RIM} * pow(behind, 4.0))) discard;`);
+    if (sided) shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vSide;")
+      .replace("#include <alphatest_fragment>", `#include <alphatest_fragment>
+        diffuseColor.a *= smoothstep(0.0, min(${FRAY}, 0.45 * (vSide.x + vSide.y)), min(vSide.x, vSide.y));`);
   };
   return m;
 }
@@ -546,7 +564,7 @@ function makeRider() {
   bike.traverse((o) => (o.castShadow = true));
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, wear, jersey, shorts, shoes, coat, look: null, body: null, helmet: "", hue: "White", mood: "Neutral" };
+  const rider = { bike, frames, wheels, pose, dress, wear, hairdo, jersey, shorts, shoes, coat, look: null, body: null, hair: "", helmet: "", hue: "White", mood: "Neutral" };
   const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 }, kitShorts: { value: new THREE.Color(SHORTS.Black) } };
   const shoe = mat(SHOES.Black, 0.6); // on this rider's feet, whichever body it has
   function jersey(name) { // a name in JERSEYS
@@ -588,6 +606,12 @@ function makeRider() {
     lid.lidFrame.value.copy(worn.matrix).invert().multiply(rider.body.matrix);
     lid.lidCut.value = worn.userData.cut;
   }
+  let styles = []; // the hair on this body, one style shown at a time
+  function hairdo(name) { // a style in the rider's file, or one it lacks for the one it wears by default
+    rider.hair = name;
+    const has = styles.some((o) => hairstyle(o) === name);
+    for (const o of styles) o.visible = has ? hairstyle(o) === name : !spare(o);
+  }
   let legs = [], facial = [], droop = 0; // facial: the meshes with faces to pull; droop: how far the lids hang now
   const own = Math.random() * 1e6; // so no two riders blink together
   const at = (b) => bike.worldToLocal(b.getWorldPosition(v(0, 0))); // where bone b is, on the bike
@@ -599,13 +623,16 @@ function makeRider() {
       const body = (rider.body = SkeletonUtils.clone(source)), bone = {};
       let skin;
       facial = [];
+      styles = [];
       body.traverse((o) => {
         if (o.morphTargetDictionary) facial.push(o);
         if (o.isBone) bone[o.name] = o;
+        if (o.geometry?.attributes._side) styles.push(o);
         if (o.material?.name.endsWith(".body")) (skin = o).material = kitted(o.material, kit);
-        else if (o.material?.alphaTest) o.material = capped(o.material, lid);
+        else if (o.material?.alphaTest) o.material = capped(o.material, lid, !!o.geometry.attributes._side);
         else if (o.material?.name === "shoes") o.material = shoe;
       });
+      hairdo(rider.hair);
       // Facing ahead with the hips over the saddle, scaled so its legs are LEG long.
       body.updateMatrixWorld(true);
       const p = (name) => bone[name].getWorldPosition(v(0, 0)), hips = p("thigh_l").add(p("thigh_r")).multiplyScalar(0.5);
@@ -1316,12 +1343,27 @@ const faces = (n) => { // the faces there are for this gender, keeping face n if
 const [kept, n] = LOOKS.includes(localStorage.kickrLook) ? localStorage.kickrLook : "m1";
 gender.value = kept;
 faces(n);
+const hair = $("hair"); // the styles in the look's file, listed when it has more than one; kept for the next ride
 (gender.onchange = face.onchange = (e) => {
   if (e?.target === gender) faces(face.value);
-  localStorage.kickrLook = wearing();
-  rider.dress(wearing());
+  const look = (localStorage.kickrLook = wearing());
+  rider.dress(look);
+  model(look).then((scene) => {
+    if (look !== wearing()) return; // changed again while loading
+    const styles = [];
+    scene.traverse((o) => o.geometry?.attributes._side && styles.push(o));
+    styles.sort((a, b) => spare(a) - spare(b)); // the one it wears by default first
+    hair.replaceChildren(...styles.map((o) => new Option(HAIRS[hairstyle(o)] ?? hairstyle(o), hairstyle(o))));
+    hair.value = styles.some((o) => hairstyle(o) === localStorage.kickrHair) ? localStorage.kickrHair : hair.options[0]?.value ?? "";
+    hair.parentElement.hidden = styles.length < 2;
+    rider.hairdo(hair.value);
+  });
   e?.target.blur(); // back to steering
 })();
+hair.onchange = () => {
+  rider.hairdo((localStorage.kickrHair = hair.value));
+  hair.blur();
+};
 const lid = $("lid"), style = $("style"), hue = $("hue"), helmeted = () => (lid.checked ? style.value : ""); // kept for the next ride
 style.append(...Object.keys(HELMETS).map((name) => new Option(name)));
 hue.append(...HUES.map((name) => new Option(name)));
@@ -1507,6 +1549,7 @@ function addTest() {
   o.rider.shoes(any(Object.keys(SHOES)));
   o.rider.coat(any(Object.keys(PAINTS)));
   o.rider.mood = any(Object.keys(MOODS));
+  o.rider.hairdo(any(Object.keys(HAIRS)));
   o.rider.bike.add((o.tag = tag(o.name)));
   world.add(o.rider.bike);
   others.set(`test${tests}`, o);
@@ -1537,7 +1580,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.29-alpha"; // bump with every change to main
+const VERSION = "0.30-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1761,6 +1804,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     const wears = LOOKS.includes(m.look) ? m.look : "m1";
     if (o.rider.look !== wears) o.rider.dress(wears);
     o.rider.wear(named(HELMETS, m.helmet, ""), HUES.includes(m.hue) ? m.hue : "White");
+    o.rider.hairdo(String(m.hair ?? ""));
     o.rider.jersey(named(JERSEYS, m.jersey, "Teal"));
     o.rider.shorts(named(SHORTS, m.shorts, "Black"));
     o.rider.shoes(named(SHOES, m.shoes, "Black"));
@@ -1783,7 +1827,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, p: gone, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
+    const state = { s: ridden, lane, p: gone, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), hair: hair.value, helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;

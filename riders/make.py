@@ -7,11 +7,20 @@ from bl_ext.blender_org.mpfb.services.exportservice import ExportService
 from bl_ext.blender_org.mpfb.services.targetservice import TargetService
 from bl_ext.blender_org.mpfb.services.clothesservice import ClothesService
 from bl_ext.blender_org.mpfb.services.locationservice import LocationService
+from bl_ext.blender_org.mpfb.services.assetservice import AssetService
 
 OUT = sys.argv[-1]
 RACE = {"caucasian": (0.9, 0.05, 0.05), "african": (0.05, 0.9, 0.05), "asian": (0.05, 0.05, 0.9)}
-# name: gender (0 female, 1 male), race, skin, hair, eyebrows, weight (0.5 is average, riders are slim), and optionally:
-# bust (cup size, firmness), blonde hair, and face targets that move the face away from the one its race and age give
+# A soft face: oval, full cheeks, slightly larger eyes, a slim nose, a wider mouth with fuller lips. Small values: more looks swollen.
+SOFT = [("head-oval", 0.4), ("head-age-decr", 0.2), ("l-cheek-volume-incr", 0.3), ("r-cheek-volume-incr", 0.3),
+        ("l-cheek-bones-incr", 0.2), ("r-cheek-bones-incr", 0.2), ("l-eye-scale-incr", 0.25), ("r-eye-scale-incr", 0.25),
+        ("l-eye-bag-decr", 0.5), ("r-eye-bag-decr", 0.5), ("nose-scale-horiz-decr", 0.25), ("nose-flaring-decr", 0.4),
+        ("nose-point-width-decr", 0.3), ("nose-hump-decr", 0.3), ("mouth-scale-horiz-incr", 0.2),
+        ("mouth-upperlip-volume-incr", 0.2), ("mouth-lowerlip-volume-incr", 0.3), ("mouth-angles-up", 0.2)]
+# name: gender (0 female, 1 male), race, skin, hair (or a tuple of styles the page lets the rider pick from, the first
+# worn by default), eyebrows, weight (0.5 is average, riders are slim), and optionally: bust (cup size, firmness),
+# blonde hair, and face targets that move the face away from the one its race and age give
+STYLES = ("bob01", "bob02", "long01")  # MakeHuman's other long-haired styles
 RIDERS = {
     "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.3),
     "m2": (1.0, "african", "young_african_male", "short04", "eyebrow004", 0.32),
@@ -25,10 +34,8 @@ RIDERS = {
     "f4": (0.0, "caucasian", "young_caucasian_female2", "bob01", "eyebrow009", 0.28),
     "f5": (0.0, "asian", "middleage_asian_female", "long01", "eyebrow008", 0.32),
     "f6": (0.0, "caucasian", "middleage_caucasian_female", "bob02", "eyebrow006", 0.31),
-    "f7": (0.0, "caucasian", "young_caucasian_female", "ponytail01", "eyebrow010", 0.3, (0.8, 1.0), True,
-           [("head-oval", 0.6), ("chin-width-decr", 0.4), ("nose-compression-compress", 0.3)]),
-    "f8": (0.0, "caucasian", "young_caucasian_female2", "braid01", "eyebrow009", 0.29, (0.8, 1.0), True,
-           [("head-round", 0.4), ("chin-prominent-incr", 0.3), ("nose-flaring-decr", 0.4)]),
+    "f7": (0.0, "caucasian", "young_caucasian_female", ("ponytail01", "braid01", *STYLES), "eyebrow005", 0.3, (0.8, 1.0), True, SOFT),
+    "f8": (0.0, "caucasian", "young_caucasian_female2", ("braid01", "ponytail01", *STYLES), "eyebrow005", 0.29, (0.8, 1.0), True, SOFT),
 }
 # The faces a rider can pull: each a mix of MakeHuman's expression units, kept as a shape key for the page to fade in.
 # "blink" is the lids fully shut; the page also uses part of it for lids that hang, so the other faces leave the lids alone.
@@ -45,11 +52,12 @@ FACES = {
 def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blonde=False, face=()):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     c, a, s = RACE[race]
+    hairs = (hair,) if isinstance(hair, str) else hair
     info = {
         "phenotype": {"gender": gender, "age": 0.65 if skin.startswith("middleage") else 0.45, "muscle": 0.6, "weight": weight, "proportions": 0.6, "height": 0.5,
                       "cupsize": bust[0], "firmness": bust[1], "race": {"caucasian": c, "african": a, "asian": s}},
         "rig": "game_engine", "eyes": "low-poly.mhclo", "eyebrows": brows + ".mhclo", "eyelashes": "eyelashes02.mhclo",
-        "hair": hair + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "clothes": ["shoes05.mhclo"],
+        "hair": hairs[0] + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "clothes": ["shoes05.mhclo"],
         "targets": [{"target": t, "value": v} for t, v in face],
         "skin_mhmat": skin + ".mhmat", "skin_material_type": "GAMEENGINE", "eyes_material_type": "MAKESKIN",
         "clothes_material_type": "GAMEENGINE", "skin_material_settings": {}, "eyes_material_settings": {},
@@ -58,14 +66,23 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
     settings = HumanService.get_default_deserialization_settings()
     settings["subdiv_levels"] = 0
     body = HumanService.deserialize_from_dict(info, settings)
+    for h in hairs[1:]:  # fitted to the body like the first
+        HumanService.add_mhclo_asset(AssetService.find_asset_absolute_path(h + ".mhclo", asset_subdir="hair"), body, asset_type="hair",
+                                     subdiv_levels=0, material_type="GAMEENGINE")
     for o in body.parent.children:  # bake the body shape in: glTF would write the unshaped base mesh under a fitted rig
         if o.data.shape_keys:
             bpy.context.view_layer.objects.active = o
             bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
     faces(body, race, [o for o in body.parent.children if o.name.endswith(("eyelashes02", brows))])
     cycling_shoes(body, (0.92, 0.92, 0.92) if gender < 0.5 else (0.02, 0.02, 0.02))
-    if blonde:
-        bleach(next(o for o in body.parent.children if o.name.endswith(hair)))
+    if blonde:  # pale gold hair, light brown brows and blue eyes
+        for o in body.parent.children:
+            if o.name.endswith(hairs):
+                bleach(o)
+        bleach(next(o for o in body.parent.children if o.name.endswith(brows)), (0.2, 0.13, 0.07), (0.62, 0.46, 0.28))
+        eyes = next(o for o in body.parent.children if o.name.endswith(".low-poly"))
+        tex = next(n for m in eyes.data.materials for n in m.node_tree.nodes if n.type == "TEX_IMAGE")
+        tex.image = bpy.data.images.load(LocationService.get_user_data("eyes/materials/deepblue_eye.png"))
     ExportService.bake_modifiers_remove_helpers(body, bake_masks=True)  # also drops the feet inside the shoes
     for o in [body] + [o for o in body.parent.children if o.name.endswith(".low-poly")]:  # skin and eyes are opaque
         for m in o.data.materials:
@@ -73,6 +90,12 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
             for link in list(bsdf.inputs["Alpha"].links):
                 m.node_tree.links.remove(link)
             bsdf.inputs["Alpha"].default_value = 1
+    for o in body.parent.children:
+        if o.name.endswith(hairs):
+            mark_sides(o)
+        if o.name.endswith(hairs[1:]):  # the page shows these only when picked
+            for m in o.data.materials:
+                m.name += ".spare"
     return body
 
 
@@ -121,9 +144,9 @@ def cycling_shoes(body, rgb, top=0.09):
     hidden.remove([v.index for v in body.data.vertices if (body.matrix_world @ v.co).z > top - 0.01])
 
 
-# MakeHuman's hair textures are all dark. Keep each strand's light and shade, from dark gold up to pale blonde.
-def bleach(hair, dark=(0.42, 0.3, 0.14), light=(0.98, 0.88, 0.6)):
-    img = next(n.image for m in hair.data.materials for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and "diffuse" in n.image.name)
+# MakeHuman's hair textures are all dark. Keep each strand's light and shade, from deep brown between strands up to pale blonde.
+def bleach(hair, dark=(0.22, 0.14, 0.06), light=(0.98, 0.88, 0.6)):
+    img = next(n.image for m in hair.data.materials for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and "normal" not in n.image.name)
     px = numpy.empty(len(img.pixels), numpy.float32)
     img.pixels.foreach_get(px)
     px = px.reshape(-1, 4)
@@ -132,6 +155,46 @@ def bleach(hair, dark=(0.42, 0.3, 0.14), light=(0.98, 0.88, 0.6)):
     px[:, :3] = numpy.float32(dark) + t * (numpy.float32(light) - numpy.float32(dark))
     img.pixels.foreach_set(px.ravel())
     img.update()
+
+
+# Hair is strips with strands painted along them. Per face corner _SIDE is how far it is from each long side of its
+# strip, in metres, so the page can fade every strip out toward its sides instead of showing its straight edges. A strip
+# is a piece of the hair whose UVs run on unbroken; along it is the way they run furthest. A side where the mesh carries
+# on (only the UVs are cut there) is not an edge: it is 1 m away, so nothing fades toward it and no gap opens.
+def mark_sides(hair):
+    bm = bmesh.new()
+    bm.from_mesh(hair.data)
+    uv, seen = bm.loops.layers.uv.active, set()
+    side = numpy.ones((len(hair.data.loops), 2), numpy.float32)
+    same = lambda a, b: (a[uv].uv - b[uv].uv).length < 1e-4
+    for f in bm.faces:
+        if f.index in seen:
+            continue
+        piece, stack = [], [f]
+        seen.add(f.index)
+        while stack:
+            g = stack.pop()
+            piece.append(g)
+            for l in g.loops:  # on over each edge whose UVs carry on into the next face
+                for m in l.edge.link_loops:
+                    if m.face.index in seen:
+                        continue
+                    a, b = (l, l.link_loop_next) if m.vert == l.vert else (l.link_loop_next, l)
+                    if same(m, a) and same(m.link_loop_next, b):
+                        seen.add(m.face.index)
+                        stack.append(m.face)
+        loops = [l for g in piece for l in g.loops]
+        p = numpy.array([l[uv].uv for l in loops])
+        across = numpy.linalg.eigh(numpy.cov((p - p.mean(0)).T))[1][:, 0] if len(piece) > 1 else numpy.array([1.0, 0.0])
+        t = p @ across
+        t = (t - t.min()) / max(t.max() - t.min(), 1e-9)
+        edge = lambda near: numpy.mean([l.vert.is_boundary for l, x in zip(loops, near) if x < 0.05]) > 0.5
+        metres = sum(l.edge.calc_length() for l in loops) / max(sum((l[uv].uv - l.link_loop_next[uv].uv).length for l in loops), 1e-9)
+        wide = numpy.ptp(p @ across) * metres
+        ids = [hair.data.polygons[l.face.index].loop_start + i for g in piece for i, l in enumerate(g.loops)]
+        side[ids] = numpy.stack([t * wide if edge(t) else numpy.ones_like(t), (1 - t) * wide if edge(1 - t) else numpy.ones_like(t)], 1)
+    bm.free()
+    hair.data.attributes.new("_SIDE", "FLOAT2", "CORNER").data.foreach_set("vector", side.ravel())
 
 
 def plain(name, rgb):

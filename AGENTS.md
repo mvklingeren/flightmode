@@ -16,6 +16,7 @@ Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js fro
 ```
 
 - The page poses them: `aim()` turns bones toward points worked out on the bike, `joint()` finds knees and elbows, `bend()` curls the fingers over the hoods. The kit is drawn over the skin by `kitted()`: `make.py` gives each body vertex a `_KIT` attribute (metres inside the jersey's and the shorts' hems), and the shader cuts at 0 and lays the chosen jersey's pattern on the standing body.
+- Hair is strips with strands painted on. `make.py` gives each hair a `_SIDE` attribute (metres from each long side of its strip), and `capped()` fades the strips out toward their sides. A rider whose hair is a tuple of styles (f7, f8) carries them all; the page shows the one picked under Hair in the settings, and the others' materials end in `.spare`.
 
 ## Routes
 
