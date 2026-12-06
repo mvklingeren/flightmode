@@ -82,8 +82,9 @@
   <div><dt>Grade % (hill + Click)</dt><dd><span id="grade">0.0</span> <small id="gear">+0.0</small></dd></div>
 </dl><button id="cog" popovertarget="settings" aria-label="Settings">&#9881;&#xFE0E;</button></div>
 <div id="settings" popover><strong id="grip">Settings</strong>
-  <label>Bike <select id="bike"><option value="aero">Aero</option><option value="generic">Generic</option></select></label>
+  <label>Bike <select id="bike"></select></label>
   <label>Bike color <select id="coat"></select></label>
+  <label>Disc wheel <select id="discs"></select></label>
   <label>Rider <select id="gender"><option value="m">Male</option><option value="f">Female</option></select></label>
   <label>Face <select id="face"></select></label>
   <label hidden>Hair <select id="hair"></select></label>
@@ -358,7 +359,21 @@ const JERSEYS = {
   Sash: [0x111827, 0xfacc15, 3], "Polka dots": [0xf8fafc, 0xdc2626, 4], Pinstripes: [0x1e3a8a, 0xf8fafc, 5],
   Chevrons: [0xf97316, 0x111827, 6], Fade: [0x7c3aed, 0xec4899, 7], Sleeves: [0xfacc15, 0x111827, 8],
 };
-const PAINTS = { Blue: 0x1d4ed8, Red: 0xe11d48, Black: 0x111827, White: 0xe2e8f0, Yellow: 0xfacc15, Green: 0x16a34a, Orange: 0xf97316, Pink: 0xec4899 };
+const PAINTS = { Blue: 0x1d4ed8, Red: 0xe11d48, Black: 0x111827, White: 0xe2e8f0, Yellow: 0xfacc15, Green: 0x16a34a, Orange: 0xf97316, Pink: 0xec4899,
+  Purple: 0x7c3aed, Teal: 0x0d9488, Silver: 0x94a3b8, Cream: 0xf1e7c8 };
+// A frame's paint, under Bike color: a paint lacquered like the helmets, or one of these finishes. Metals have no colour of
+// their own: they mirror the sky, tinted by their colour (a deeper one than the real metal, so they read as gold and copper here).
+const GLOSS = { metalness: 0, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.04, iridescence: 0 };
+const FINISHES = {
+  Gold: { color: 0xffc94a, metalness: 1, roughness: 0.22, clearcoat: 0 },
+  Chrome: { color: 0xdfe3e8, metalness: 1, roughness: 0.05, clearcoat: 0 },
+  Copper: { color: 0xe8865a, metalness: 1, roughness: 0.25, clearcoat: 0 },
+  "Candy red": { color: 0xc0001c, metalness: 0.75, roughness: 0.3 }, // metal flake under a clear coat
+  "Candy blue": { color: 0x0b3bd6, metalness: 0.75, roughness: 0.3 },
+  Pearl: { color: 0xf4f1ea, roughness: 0.3, iridescence: 1, iridescenceIOR: 1.6, iridescenceThicknessRange: [100, 800] }, // shifts colour as it turns
+  "Matte black": { color: 0x17191e, roughness: 0.85, clearcoat: 0 },
+};
+const COATS = { ...Object.fromEntries(Object.entries(PAINTS).map(([name, color]) => [name, { color }])), ...FINISHES };
 const HUES = Object.keys(PAINTS).filter((name) => name !== "Green"); // a helmet's: any paint but green
 // Moods: [the face's shape key in the rider files, how far the lids hang (0 open, 1 shut)]. riders/make.py makes the faces.
 const MOODS = { Neutral: ["", 0], Smile: ["smile", 0.1], Sad: ["sad", 0.25], Tired: ["tired", 0.5], Angry: ["angry", 0.15], Surprised: ["surprised", 0] };
@@ -510,76 +525,194 @@ function capped(hair, lid, sided) {
   return m;
 }
 
+// Bikes, picked in the settings. On every one the hips sit over SADDLE and the cranks are CRANK long, so the legs pedal
+// the same; only the unicycle moves the cranks, to its hub under the saddle. `bars` is what the hands hold and `grip`
+// where (x, y, and z out to each side). `lean` is how the rider sits: how far the hips tip forward, then the angles above
+// level, ahead, of the three spine bones and the neck. `tyre` is how fat the tyres are; all are 0.34 m round but the
+// unicycle's. `hold`, if given: the wrist's place from the grip, where the fingers point from it, and how far they curl.
+const LOW = [-0.4, 0.75, 0.55, 0.4, 1], UPRIGHT = [-0.3, 0.95, 0.8, 0.65, 1.15];
+const BIKES = {
+  aero: { name: "Aero", bars: "drop", grip: v(0.515, 0.94, 0.2), lean: LOW, tyre: 0.016 },
+  generic: { name: "Generic", bars: "drop", grip: v(0.515, 0.94, 0.2), lean: LOW, tyre: 0.016 },
+  mountain: { name: "Mountain bike", bars: "riser", grip: v(0.4, 0.99, 0.32), lean: UPRIGHT, tyre: 0.03 },
+  casual: { name: "Casual", bars: "flat", grip: v(0.33, 1.03, 0.27), lean: [-0.2, 1.1, 1, 0.95, 1.3], tyre: 0.022 },
+  cruiser: { name: "Beach cruiser", bars: "swept", grip: v(0.2, 1.05, 0.29), lean: [-0.2, 1.15, 1.05, 1, 1.35], tyre: 0.034 },
+  fat: { name: "Fat bike", bars: "riser", grip: v(0.4, 0.99, 0.34), lean: UPRIGHT, tyre: 0.062 },
+  unicycle: { name: "Unicycle", bars: "", grip: v(-0.2, 0.93, 0.3), lean: [0, 1.5, 1.5, 1.5, 1.55], tyre: 0.026,
+    hold: [v(-0.01, 0.1), v(0.01, -0.05), 0.25] }, // arms hanging, out a little for balance
+};
+const HOLD = [v(-0.07, 0.035), v(0.05, -0.01), 0.55]; // the palm on top of a hood or a grip, the fingers over it
+const UNI = v(-0.25, 0.26); // the unicycle's hub, under the saddle: as far from the hips as BB is on a bike
+// Disc wheels, picked in the settings: the wheels that have one. A unicycle's one wheel has one if any does.
+const DISCS = { None: [], Front: ["front"], Rear: ["rear"], Both: ["front", "rear"] };
+
 // One rider on a bike: this page's own, and one more for each other rider in the ride.
 function makeRider() {
   const bike = new THREE.Group();
   bike.rotation.order = "YZX"; // lean (x) first, then pitch (z), then heading (y)
   bike.rotation.y = Math.PI / 2;
-  // Two frames share the rider and drivetrain: round tubes, or deep flat-sided aero tubes on deep rims.
-  const wheels = [], coats = []; // coats: the frames' painted tubes
-  function buildBike(aero) {
-    const g = new THREE.Group(), paint = aero ? 0x1d4ed8 : FRAME;
-    // Round frames use radius r tapering to r1. Aero tubes are blades: `deep` in the side view, `wide` across.
+  // Every bike in BIKES is built once, and shown when picked. They share the rider, the cranks and the pedals.
+  const wheels = [], coats = [], rims = []; // coats: the frames' painted parts; rims: every wheel and its end, for the discs
+  // A wheel at p, R round to the tyre's outside, its tyre t thick: spokes, or a solid disc when picked.
+  function wheel(g, p, R, t, deep, spokes, knobby, end) {
+    const w = new THREE.Group(), r = R - t, rim = r - Math.max(0.025, t * 0.85); // r: the middle of the tyre
+    add(w, new THREE.TorusGeometry(r, t, 12, 64), 0x111827);
+    if (knobby) { // a ring of knobs across the tread
+      const n = Math.round(r * 120), knob = new THREE.BoxGeometry(0.016, 0.012, t * 1.5).translate(0, R - t * 0.1, 0);
+      add(w, mergeGeometries(Array.from({ length: n }, (_, i) => knob.clone().rotateZ((i * 2 * Math.PI) / n))), 0x111827);
+    }
+    if (deep) { // deep carbon rim: a V-shaped section spun around the axle
+      const section = [[r - 0.063, 0], [r - 0.013, 0.012], [r - 0.013, -0.012], [r - 0.063, 0]].map(([x, y]) => new THREE.Vector2(x, y));
+      add(w, new THREE.LatheGeometry(section, 64).rotateX(Math.PI / 2), 0x273244).material.side = THREE.DoubleSide;
+    } else add(w, new THREE.TorusGeometry(rim, 0.014, 8, 48), METAL).scale.z = Math.max(0.7, t * 25);
+    const spun = new THREE.Group(), inner = deep ? r - 0.063 : rim;
+    for (let i = 0; i < spokes; i++)
+      add(spun, new THREE.CylinderGeometry(0.0015, 0.0015, inner * 2, 4), METAL).rotation.z = (i * Math.PI) / spokes;
+    w.add(spun);
+    // A disc wheel: a flat lens of carbon over the rim's inside.
+    const disc = add(w, new THREE.SphereGeometry(1, 48, 12).scale(deep ? r - 0.013 : rim, deep ? r - 0.013 : rim, 0.022), 0x1f2937);
+    disc.material.roughness = 0.35;
+    disc.visible = false;
+    w.userData = { spun, disc };
+    add(w, new THREE.CylinderGeometry(0.02, 0.02, 0.1, 12).rotateX(Math.PI / 2), METAL);
+    w.position.copy(p);
+    g.add(w);
+    rims.push({ w, end });
+    return w;
+  }
+  function buildBike(type) {
+    const g = new THREE.Group(), { bars, grip, tyre } = BIKES[type], aero = type === "aero", paint = aero ? 0x1d4ed8 : FRAME;
+    const coated = (m) => { // painted and lacquered, like the helmets: the sky shines in it
+      m.material.dispose();
+      coats.push((m.material = new THREE.MeshPhysicalMaterial({ ...GLOSS, color: paint })));
+      return m;
+    };
+    // Round tubes use radius r tapering to r1. Aero tubes are blades: `deep` in the side view, `wide` across.
     const part = (a, b, color, r, r1, deep, wide = 0.012) => {
       const m = place(aero ? tube(g, color, 1) : tube(g, color, r, r1), a, b);
       if (aero) m.scale.set(deep, m.scale.y, wide);
-      if (color === paint) coats.push(m.material);
+      return color === paint ? coated(m) : m;
     };
-    const stays = aero ? BB.clone().lerp(CLUSTER, 0.6) : CLUSTER; // aero seatstays join lower down
-    part(BB, CLUSTER, paint, 0.02, 0.017, 0.03);
-    part(BB, HEAD_BOTTOM, paint, 0.024, 0.02, 0.036);
-    part(CLUSTER, HEAD_TOP, paint, 0.017, 0.017, 0.015, 0.024); // the top tube lies flat instead
-    part(HEAD_BOTTOM, HEAD_TOP, paint, 0.022, 0.022, 0.036, 0.016);
-    part(CLUSTER, SADDLE, DARK, 0.013, 0.013, 0.024, 0.008);
-    part(HEAD_TOP, BAR, DARK, 0.015, 0.015, 0.012, 0.02);
-    for (const s of [1, -1]) {
-      part(z(BB, s * 0.02), z(REAR, s * 0.06), paint, 0.012, 0.009, 0.017, 0.007);
-      part(z(stays, s * 0.015), z(REAR, s * 0.06), paint, 0.01, 0.008, 0.012, 0.006);
-      part(z(HEAD_BOTTOM, s * 0.03), z(FRONT, s * 0.05), paint, 0.015, 0.009, 0.026, 0.007);
-    }
-    if (aero) add(g, new THREE.BoxGeometry(0.045, 0.012, 0.36), DARK).position.copy(BAR); // flat bar top
-    const spokes = aero ? 6 : 10;
-    for (const p of [REAR, FRONT]) {
-      const w = new THREE.Group();
-      add(w, new THREE.TorusGeometry(0.325, 0.016, 10, 48), 0x111827);
-      if (aero) {
-        // deep carbon rim: a V-shaped section spun around the axle
-        const section = [[0.262, 0], [0.312, 0.012], [0.312, -0.012], [0.262, 0]].map(([r, y]) => new THREE.Vector2(r, y));
-        add(w, new THREE.LatheGeometry(section, 64).rotateX(Math.PI / 2), 0x273244).material.side = THREE.DoubleSide;
-      } else add(w, new THREE.TorusGeometry(0.3, 0.014, 8, 48), METAL).scale.z = 0.7;
-      for (let i = 0; i < spokes; i++)
-        add(w, new THREE.CylinderGeometry(0.0015, 0.0015, 0.6, 4), METAL).rotation.z = (i * Math.PI) / spokes;
-      add(w, new THREE.CylinderGeometry(0.02, 0.02, 0.1, 12).rotateX(Math.PI / 2), METAL);
-      w.position.copy(p);
-      g.add(w);
-      wheels.push(w);
-    }
+    const bent = (pts, r, color = paint) => add(g, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, r, 10), color);
+    const put = (m, at) => (m.position.copy(at), m);
+    const block = (at, x, y, wide, color) => put(add(g, new THREE.BoxGeometry(x, y, wide), color), at);
+    const round = (r, at, color = METAL, wide = 0.006) => put(add(g, new THREE.CylinderGeometry(r, r, wide, 32).rotateX(Math.PI / 2), color), at);
+    g.visible = false;
     bike.add(g);
+    if (type === "unicycle") {
+      const crown = v(UNI.x, UNI.y * 2 + 0.035), legs = tyre + 0.025;
+      part(crown, v(SADDLE.x, SADDLE.y - 0.01), DARK, 0.014, 0.014);
+      coated(block(crown, 0.04, 0.025, legs * 2 + 0.03, paint));
+      for (const s of [1, -1]) part(z(crown, s * legs), z(UNI, s * legs), paint, 0.013, 0.011);
+      g.userData.hub = wheel(g, UNI, UNI.y, tyre, false, 24, false, "uni"); // turned by the cranks, in pose()
+      ball(g, DARK, v(SADDLE.x, SADDLE.y + 0.015), 0.15, 0.03, 0.075);
+      bent([v(SADDLE.x + 0.13, SADDLE.y + 0.01, -0.025), v(SADDLE.x + 0.165, SADDLE.y + 0.03), v(SADDLE.x + 0.13, SADDLE.y + 0.01, 0.025)], 0.009, DARK); // the handle
+      return g;
+    }
+    const seat = (t) => BB.clone().lerp(CLUSTER, t); // a point up the seat tube
+    const sloped = type === "mountain" || type === "fat", spread = Math.max(0.06, tyre + 0.03), fork = Math.max(0.05, tyre + 0.025);
+    const stays = aero ? seat(0.6) : sloped ? seat(0.74) : CLUSTER; // aero seatstays join lower down
+    part(BB, CLUSTER, paint, 0.02, 0.017, 0.03);
+    part(HEAD_BOTTOM, HEAD_TOP, paint, 0.022, 0.022, 0.036, 0.016);
+    if (type === "cruiser") { // a swoop from the head to the seat tube, and a curved down tube under it
+      coated(bent([HEAD_TOP, v(0.12, 0.81), v(-0.06, 0.7), seat(0.7)], 0.017));
+      coated(bent([HEAD_BOTTOM, v(0.2, 0.52), v(0.03, 0.33), BB], 0.021));
+    } else if (type === "casual") { // a step-through: nothing high between the knees
+      coated(bent([HEAD_BOTTOM, v(0.18, 0.47), v(0.02, 0.31), BB], 0.022));
+      coated(bent([HEAD_TOP.clone().lerp(HEAD_BOTTOM, 0.4), v(0.16, 0.62), v(0, 0.47), seat(0.32)], 0.015));
+    } else {
+      part(BB, HEAD_BOTTOM, paint, 0.024, 0.02, 0.036);
+      part(sloped ? stays : CLUSTER, HEAD_TOP, paint, 0.017, 0.017, 0.015, 0.024); // the top tube lies flat instead
+    }
+    part(CLUSTER, SADDLE, DARK, 0.013, 0.013, 0.024, 0.008);
+    for (const s of [1, -1]) {
+      part(z(BB, s * 0.02), z(REAR, s * spread), paint, 0.012, 0.009, 0.017, 0.007);
+      part(z(stays, s * 0.015), z(REAR, s * spread), paint, 0.01, 0.008, 0.012, 0.006);
+    }
+    if (type === "mountain") { // a suspension fork: shiny stanchions into dark lowers
+      coated(block(HEAD_BOTTOM, 0.05, 0.03, fork * 2 + 0.04, paint));
+      for (const s of [1, -1]) {
+        const top = z(HEAD_BOTTOM, s * fork), mid = top.clone().lerp(z(FRONT, s * fork), 0.45);
+        part(top, mid, METAL, 0.014, 0.014);
+        part(mid, z(FRONT, s * fork), DARK, 0.019, 0.016);
+      }
+    } else if (type === "fat") {
+      coated(block(HEAD_BOTTOM, 0.05, 0.03, fork * 2 + 0.04, paint));
+      for (const s of [1, -1]) part(z(HEAD_BOTTOM, s * fork), z(FRONT, s * fork), paint, 0.016, 0.012);
+    } else for (const s of [1, -1]) part(z(HEAD_BOTTOM, s * 0.03), z(FRONT, s * fork), paint, 0.015, 0.009, 0.026, 0.007);
+    const R = REAR.y + 0.001;
+    for (const [p, end] of [[REAR, "rear"], [FRONT, "front"]]) wheels.push(wheel(g, p, R, tyre, aero, aero ? 6 : tyre > 0.02 ? 16 : 10, sloped, end));
+    if (sloped) for (const p of [REAR, FRONT]) round(0.08, z(p, -(tyre + 0.014)), METAL, 0.003); // disc brakes
+    if (type === "casual" || type === "cruiser") { // mudguards over both wheels, and a rack over the back one
+      for (const p of [REAR, FRONT])
+        coated(add(g, new THREE.CylinderGeometry(R + 0.018, R + 0.018, tyre * 2 + 0.02, 40, 1, true, Math.PI - 1.7, 3.1).rotateX(Math.PI / 2), paint)).position.copy(p);
+      for (const m of coats.slice(-2)) m.side = THREE.DoubleSide;
+      if (type === "casual") {
+        const back = v(REAR.x - 0.12, R * 2 + 0.06), front = v(REAR.x + 0.2, R * 2 + 0.06);
+        block(back.clone().lerp(front, 0.5), 0.34, 0.01, 0.13, DARK);
+        for (const s of [1, -1]) {
+          part(z(back, s * 0.06), z(REAR, s * spread), DARK, 0.005);
+          part(z(front, s * 0.06), z(seat(0.88), s * 0.02), DARK, 0.005);
+        }
+      }
+    }
+    // Bars, and the saddle.
+    const ends = (pts) => [...pts.map((p) => z(p, -p.z)).reverse(), ...pts]; // a bar's points from one end to the other
+    if (bars === "drop") {
+      for (const s of [1, -1]) place(limb(g, DARK, 0.06, 0.017, 0.014), v(0.5, 0.895, s * 0.2), v(0.535, 0.945, s * 0.2)); // brake hoods
+      const drop = [[0.42, 0.9, 0.17], [0.47, 0.9, 0.2], [0.52, 0.885, 0.2], [0.535, 0.83, 0.2], [0.5, 0.775, 0.2], [0.43, 0.77, 0.2]];
+      bent(ends(drop.map((p) => v(...p))), 0.011, DARK);
+      part(HEAD_TOP, BAR, DARK, 0.015, 0.015, 0.012, 0.02);
+      if (aero) block(BAR, 0.045, 0.012, 0.36, DARK); // flat bar top
+    } else {
+      const clamp = bars === "swept" ? v(0.37, 1.0) : v(grip.x + 0.01, grip.y - (bars === "riser" ? 0.05 : 0.01));
+      const line = { flat: [v(grip.x, grip.y, 0.05), v(grip.x, grip.y, grip.z + 0.06)],
+        riser: [v(clamp.x, clamp.y, 0.04), v(grip.x + 0.005, grip.y - 0.035, 0.12), v(grip.x, grip.y, 0.2), v(grip.x, grip.y, grip.z + 0.06)],
+        swept: [v(clamp.x, clamp.y, 0.05), v(0.35, 1.02, 0.16), v(0.26, 1.06, 0.26), v(grip.x, grip.y, grip.z + 0.06)] }[bars];
+      bent(ends(line), 0.011, METAL);
+      part(HEAD_TOP, clamp, DARK, 0.016, 0.016);
+      for (const s of [1, -1]) {
+        round(0.017, z(grip, s * (grip.z + 0.005)), DARK, 0.12); // grips
+        block(v(grip.x + 0.055, grip.y - 0.005, s * (grip.z - 0.04)), 0.01, 0.008, 0.09, METAL).rotation.y = s * 0.3; // brake levers
+      }
+    }
+    if (type === "cruiser") ball(g, DARK, v(SADDLE.x - 0.01, SADDLE.y + 0.02), 0.13, 0.035, 0.12); // wide and soft
+    else ball(g, DARK, v(SADDLE.x, SADDLE.y + 0.012), 0.14, 0.022, 0.065);
+    // The drive: chainring, sprocket and chain, outside the fattest tyre.
+    const chain = Math.max(0.05, tyre + 0.008);
+    round(sloped ? 0.075 : 0.09, z(BB, chain));
+    round(0.035, z(REAR, chain));
+    for (const s of [1, -1]) place(tube(g, DARK, 0.004), v(REAR.x, REAR.y + s * 0.035, chain), v(BB.x, BB.y + s * (sloped ? 0.075 : 0.09), chain));
     return g;
   }
-  const frames = { generic: buildBike(false), aero: buildBike(true) };
-  for (const s of [1, -1]) place(limb(bike, DARK, 0.06, 0.017, 0.014), v(0.5, 0.895, s * 0.2), v(0.535, 0.945, s * 0.2)); // brake hoods
-  ball(bike, DARK, v(SADDLE.x, SADDLE.y + 0.012), 0.14, 0.022, 0.065);
-  const drop = [[0.42, 0.9, 0.17], [0.47, 0.9, 0.2], [0.52, 0.885, 0.2], [0.535, 0.83, 0.2], [0.5, 0.775, 0.2], [0.43, 0.77, 0.2]];
-  const barLine = [...drop.map(([x, y, w]) => v(x, y, -w)).reverse(), ...drop.map((p) => v(...p))];
-  add(bike, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(barLine), 80, 0.011, 8), DARK);
-
-  const disc = (parent, r, at) => add(parent, new THREE.CylinderGeometry(r, r, 0.006, 32).rotateX(Math.PI / 2), METAL).position.copy(at);
+  const frames = Object.fromEntries(Object.keys(BIKES).map((type) => [type, buildBike(type)]));
   const crank = new THREE.Group();
-  crank.position.copy(BB);
   bike.add(crank);
-  disc(crank, 0.09, v(0, 0, 0.05));
-  disc(bike, 0.035, z(REAR, 0.05));
-  for (const s of [1, -1]) {
-    place(tube(crank, DARK, 0.014, 0.01), v(0, 0, s * 0.075), v(s * CRANK, 0, s * 0.075));
-    place(tube(bike, DARK, 0.004), v(REAR.x, REAR.y + s * 0.035, 0.05), v(BB.x, BB.y + s * 0.09, 0.05)); // chain
-  }
-
+  for (const s of [1, -1]) place(tube(crank, DARK, 0.014, 0.01), v(0, 0, s * 0.075), v(s * CRANK, 0, s * 0.075));
   const pedals = [1, -1].map((side) => ({ side, pedal: add(bike, new THREE.BoxGeometry(0.09, 0.014, 0.07), DARK) }));
   bike.traverse((o) => (o.castShadow = true));
+  let bb = BB, hub = null; // where the cranks turn; the unicycle's wheel, which they turn
+  function ride(type) { // a name in BIKES
+    const sat = rider.type && BIKES[rider.type].lean === BIKES[type].lean && BIKES[rider.type].grip === BIKES[type].grip;
+    rider.type = type;
+    for (const [name, frame] of Object.entries(frames)) frame.visible = name === type;
+    bb = type === "unicycle" ? UNI : BB;
+    hub = frames[type].userData.hub ?? null;
+    crank.position.copy(bb);
+    if (!sat && rider.body) dress(rider.look); // sit as this bike has it
+  }
+  function discs(name) { // a name in DISCS
+    const ends = DISCS[name];
+    for (const { w, end } of rims) {
+      const on = end === "uni" ? ends.length > 0 : ends.includes(end);
+      w.userData.disc.visible = on;
+      w.userData.spun.visible = !on;
+    }
+  }
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, wear, hairdo, jersey, shorts, shoes, coat, look: null, body: null, hair: "", helmet: "", hue: "White", mood: "Neutral" };
+  const rider = { bike, frames, wheels, pose, dress, ride, discs, wear, hairdo, jersey, shorts, shoes, coat, type: "", look: null, body: null, hair: "", helmet: "", hue: "White", mood: "Neutral" };
+  ride("aero");
   const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 }, kitShorts: { value: new THREE.Color(SHORTS.Black) } };
   const shoe = mat(SHOES.Black, 0.6); // on this rider's feet, whichever body it has
   function jersey(name) { // a name in JERSEYS
@@ -594,8 +727,9 @@ function makeRider() {
   function shoes(name) { // a name in SHOES
     shoe.color.set(SHOES[name]);
   }
-  function coat(name) { // a name in PAINTS
-    for (const m of coats) m.color.set(PAINTS[name]);
+  function coat(name) { // a name in COATS
+    const { color, ...finish } = COATS[name];
+    for (const m of coats) Object.assign(m, GLOSS, finish).color.set(color);
   }
   const lid = { lidFrame: { value: new THREE.Matrix4() }, lidCut: { value: 0 } };
   let worn = null, crown = null, fit = null; // the helmet built on this rider; where it sits and its size, once there is a head
@@ -662,25 +796,24 @@ function makeRider() {
       body.position.copy(HIP).sub(hips.multiplyScalar(s).applyAxisAngle(UP, Math.PI / 2));
       bike.add(body);
       bike.updateWorldMatrix(true, true);
-      // Bent over the bars: the hips tip forward, the back flattens toward the shoulders, the neck lifts the head to look
-      // up the road and the palms rest on the hoods. up(b, c, a): bone b points at c `a` radians above level, ahead.
+      // Sat as the bike has it (BIKES): the hips tip forward, the back bends toward the shoulders, the neck lifts the head to
+      // look up the road and the palms rest on the hoods or the grips. up(b, c, a): bone b points at c `a` radians above level, ahead.
       const up = (b, c, a) => aim(bike, b, c, at(b).add(v(Math.cos(a), Math.sin(a))));
-      aim(bike, bone.pelvis, bone.spine_01, at(bone.pelvis).add(at(bone.spine_01).sub(at(bone.pelvis)).applyAxisAngle(v(0, 0, 1), -0.4)));
-      up(bone.spine_01, bone.spine_02, 0.75);
-      up(bone.spine_02, bone.spine_03, 0.55);
-      up(bone.spine_03, bone.neck_01, 0.4);
-      up(bone.neck_01, bone.head, 1);
+      const { lean: [tip, ...spine], grip, hold: [wrist0, reach, curl0] = HOLD } = BIKES[rider.type];
+      aim(bike, bone.pelvis, bone.spine_01, at(bone.pelvis).add(at(bone.spine_01).sub(at(bone.pelvis)).applyAxisAngle(v(0, 0, 1), tip)));
+      const back = ["spine_01", "spine_02", "spine_03", "neck_01", "head"];
+      spine.forEach((a, i) => up(bone[back[i]], bone[back[i + 1]], a));
       bone.head.parent.getWorldQuaternion(_p);
       bone.head.quaternion.copy(_p.invert().multiply(body.getWorldQuaternion(new THREE.Quaternion()).multiply(upright)));
       for (const side of ["l", "r"]) {
         const [upper, lower, hand, finger] = ["upperarm", "lowerarm", "hand", "middle_01"].map((n) => bone[`${n}_${side}`]);
-        const shoulder = at(upper), hood = v(0.515, 0.94, Math.sign(shoulder.z) * 0.2), wrist = hood.clone().add(v(-0.07, 0.035));
+        const shoulder = at(upper), hood = z(grip, Math.sign(shoulder.z) * grip.z), wrist = hood.clone().add(wrist0);
         aim(bike, upper, lower, joint(shoulder, wrist, shoulder.distanceTo(at(lower)), at(lower).distanceTo(at(hand)), -1));
         aim(bike, lower, hand, wrist);
-        aim(bike, hand, finger, hood.add(v(0.05, -0.01)));
+        aim(bike, hand, finger, hood.add(reach));
         // The fingers wrap over the hood: each joint bends about the line across the knuckles, the way that takes the tips down.
         const across = at(bone[`index_01_${side}`]).sub(at(bone[`pinky_01_${side}`])).normalize(), ahead = at(finger).sub(at(hand));
-        const curl = ahead.clone().applyAxisAngle(across, 0.1).y < ahead.y ? 0.55 : -0.55;
+        const curl = ahead.clone().applyAxisAngle(across, 0.1).y < ahead.y ? curl0 : -curl0;
         for (const f of ["index", "middle", "ring", "pinky"]) for (const n of [1, 2, 3]) bend(bike, bone[`${f}_0${n}_${side}`], across, curl);
       }
       const size = skull.getSize(v(0, 0)).multiplyScalar(s); // x across, z fore and aft
@@ -698,10 +831,11 @@ function makeRider() {
 
   function pose(angle) {
     crank.rotation.z = angle;
+    if (hub) hub.rotation.z = angle;
     bike.updateWorldMatrix(true, false);
     const axle = (side) => {
       const a = angle + (side > 0 ? 0 : Math.PI);
-      return v(BB.x + CRANK * Math.cos(a), BB.y + CRANK * Math.sin(a), side * 0.11);
+      return v(bb.x + CRANK * Math.cos(a), bb.y + CRANK * Math.sin(a), side * 0.11);
     };
     for (const { side, pedal } of pedals) pedal.position.copy(axle(side));
     for (const { sign, thigh, calf, foot, toe, l1, l2, lf } of legs) {
@@ -721,7 +855,7 @@ function makeRider() {
   }
   return rider;
 }
-const rider = makeRider(), { bike, frames, wheels, pose } = rider;
+const rider = makeRider(), { bike, wheels, pose } = rider;
 scene.add(bike);
 
 // Scenery: the rider stays at the origin and the world moves under the bike, turned so the road there points into the screen.
@@ -1353,11 +1487,15 @@ grip.onpointerdown = (e) => {
   });
 };
 grip.onpointerup = grip.onpointercancel = () => (grip.onpointermove = null);
-const pick = $("bike"); // open the page with #generic to start on the generic bike
-pick.value = location.hash === "#generic" ? "generic" : "aero";
-(pick.onchange = () => {
-  for (const [name, frame] of Object.entries(frames)) frame.visible = name === pick.value;
-  pick.blur(); // or the next A / G keypress would change the bike instead of steering
+const pick = $("bike"), discs = $("discs"); // kept for the next ride; open the page with #generic, #fat ... to start on that bike
+pick.append(...Object.entries(BIKES).map(([type, { name }]) => new Option(name, type)));
+discs.append(...Object.keys(DISCS).map((name) => new Option(name)));
+pick.value = named(BIKES, location.hash.slice(1), named(BIKES, localStorage.kickrBike, "aero"));
+discs.value = named(DISCS, localStorage.kickrDiscs, "None");
+(pick.onchange = discs.onchange = (e) => {
+  rider.ride((localStorage.kickrBike = pick.value));
+  rider.discs((localStorage.kickrDiscs = discs.value));
+  e?.target.blur(); // or the next A / G keypress would change the bike instead of steering
 })();
 const gender = $("gender"), face = $("face"), wearing = () => gender.value + face.value; // kept for the next ride
 const faces = (n) => { // the faces there are for this gender, keeping face n if there is one
@@ -1407,9 +1545,9 @@ kicks.append(...Object.keys(SHOES).map((name) => new Option(name)));
 tights.value = named(SHORTS, localStorage.kickrShorts, "Black");
 kicks.value = named(SHOES, localStorage.kickrShoes, "Black");
 shirt.append(...Object.keys(JERSEYS).map((name) => new Option(name)));
-coat.append(...Object.keys(PAINTS).map((name) => new Option(name)));
+coat.append(...Object.keys(COATS).map((name) => new Option(name)));
 shirt.value = named(JERSEYS, localStorage.kickrJersey, "Teal");
-coat.value = named(PAINTS, localStorage.kickrPaint, "Blue");
+coat.value = named(COATS, localStorage.kickrPaint, "Blue");
 (shirt.onchange = coat.onchange = tights.onchange = kicks.onchange = (e) => {
   localStorage.kickrJersey = shirt.value;
   localStorage.kickrPaint = coat.value;
@@ -1630,13 +1768,14 @@ function addTest() {
   const o = { rider: makeRider(), name: `Test ${tests}`, s: ridden + 3 - s, lane: toLane, toLane, p: gone + 3 - s, angle: 0,
     road: (cruise / 3.6) * (0.95 + Math.random() * 0.1), v: 0, cadence: 85, heard: Infinity }; // heard: never silent, so never dropped
   o.to = o.s;
-  o.rider.frames[any(["aero", "generic"])].visible = false;
+  o.rider.ride(any(Object.keys(BIKES)));
+  o.rider.discs(any(Object.keys(DISCS)));
   o.rider.dress(any(LOOKS));
   o.rider.wear(any(Object.keys(HELMETS)), any(HUES));
   o.rider.jersey(any(Object.keys(JERSEYS)));
   o.rider.shorts(any(Object.keys(SHORTS)));
   o.rider.shoes(any(Object.keys(SHOES)));
-  o.rider.coat(any(Object.keys(PAINTS)));
+  o.rider.coat(any(Object.keys(COATS)));
   o.rider.mood = any(Object.keys(MOODS));
   o.rider.hairdo(any(Object.keys(HAIRS)));
   o.rider.bike.add((o.tag = tag(o.name)));
@@ -1669,7 +1808,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.36-alpha"; // bump with every change to main
+const VERSION = "0.37-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1882,7 +2021,9 @@ if (ride) linked().then((join) => {
       o.tag?.removeFromParent();
       o.rider.bike.add((o.tag = tag((o.name = name))));
     }
-    for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
+    const type = named(BIKES, m.bike, "aero");
+    if (o.rider.type !== type) o.rider.ride(type);
+    o.rider.discs(named(DISCS, m.discs, "None"));
     const wears = LOOKS.includes(m.look) ? m.look : "m1";
     if (o.rider.look !== wears) o.rider.dress(wears);
     o.rider.wear(named(HELMETS, m.helmet, ""), HUES.includes(m.hue) ? m.hue : "White");
@@ -1890,7 +2031,7 @@ if (ride) linked().then((join) => {
     o.rider.jersey(named(JERSEYS, m.jersey, "Teal"));
     o.rider.shorts(named(SHORTS, m.shorts, "Black"));
     o.rider.shoes(named(SHOES, m.shoes, "Black"));
-    o.rider.coat(named(PAINTS, m.paint, "Blue"));
+    o.rider.coat(named(COATS, m.paint, "Blue"));
     o.rider.mood = named(MOODS, m.mood, "Neutral");
   });
   room.onPeerLeave(({ peerId }) => {
@@ -1910,7 +2051,7 @@ if (ride) linked().then((join) => {
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, p: gone, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), hair: hair.value, helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
+    const state = { s: ridden, lane, p: gone, v: pace, cadence: live.cadence, bike: pick.value, discs: discs.value, look: wearing(), hair: hair.value, helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
