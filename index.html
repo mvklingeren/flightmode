@@ -61,8 +61,11 @@
   <label>Face <select id="face"></select></label>
   <label>Mood <select id="mood"></select></label>
   <label>Jersey <select id="jersey"></select></label>
+  <label>Shorts color <select id="shorts"></select></label>
+  <label>Shoes <select id="shoes"></select></label>
   <label>Show helmet <input id="lid" type="checkbox" checked></label>
   <label>Helmet <select id="style"></select></label>
+  <label>Helmet color <select id="hue"></select></label>
   <small>In real life, always wear a helmet.</small>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
@@ -296,9 +299,11 @@ const JERSEYS = {
   Chevrons: [0xf97316, 0x111827, 6], Fade: [0x7c3aed, 0xec4899, 7], Sleeves: [0xfacc15, 0x111827, 8],
 };
 const PAINTS = { Blue: 0x1d4ed8, Red: 0xe11d48, Black: 0x111827, White: 0xe2e8f0, Yellow: 0xfacc15, Green: 0x16a34a, Orange: 0xf97316, Pink: 0xec4899 };
+const HUES = Object.keys(PAINTS).filter((name) => name !== "Green"); // a helmet's: any paint but green
 // Moods: [the face's shape key in the rider files, how far the lids hang (0 open, 1 shut)]. riders/make.py makes the faces.
 const MOODS = { Neutral: ["", 0], Smile: ["smile", 0.1], Sad: ["sad", 0.25], Tired: ["tired", 0.5], Angry: ["angry", 0.15], Surprised: ["surprised", 0] };
-const SHORTS = { value: new THREE.Color(0x0f172a) };
+const SHORTS = { Black: 0x0f172a, White: 0xe6eeff, "Light pink": 0xf9a8d4, "Dark blue": 0x1e3a8a, "Dark grey": 0x374151 };
+const SHOES = { Black: 0x0b0f19, White: 0xe6eeff }; // both whites are cool: the evening light is warm
 // The body's skin with the kit drawn over it. Per vertex _KIT says how far inside the jersey's and the shorts' hems it
 // is, and each pixel past 0 gets that kit, so hems are clean lines. Patterns are laid out on the standing body
 // (position: x across, y up from the feet, in metres) and measured up to the neck, kitNeck high. `kit` holds the uniforms.
@@ -306,7 +311,7 @@ function kitted(skin, kit) {
   const m = skin.clone();
   m.userData.kit = kit;
   m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, kit, { kitShorts: SHORTS });
+    Object.assign(shader.uniforms, kit);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nattribute vec2 _kit;\nvarying vec2 vKit;\nvarying vec3 vRest;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKit = _kit;\nvRest = position;");
@@ -400,16 +405,16 @@ function peak(g, color, deep) {
   m.position.set(0.9 + deep / 2, -0.02, 0);
   m.rotation.z = -0.25;
 }
-const HELMETS = {
-  Road: (g) => shell(g, 0xe5e7eb, [...row(5, 0.3, 0.29, 0.46), ...row(5, 0.3, 0.53, 0.75)]),
-  Aero: (g) => shell(g, 0x111827, [...row(3, 0.3, 0.3, 0.37, 0.1), ...row(2, 0.3, 0.66, 0.74, 0.1)], 0.52, 0.3),
-  "Time trial": (g) => {
-    shell(g, 0x1d4ed8, [], 0.52, 0.8); // its tail drawn out to a point down the back
+const HELMETS = { // each builds its helmet in g, lacquered in `color`
+  Road: (g, color) => shell(g, color, [...row(5, 0.3, 0.29, 0.46), ...row(5, 0.3, 0.53, 0.75)]),
+  Aero: (g, color) => shell(g, color, [...row(3, 0.3, 0.3, 0.37, 0.1), ...row(2, 0.3, 0.66, 0.74, 0.1)], 0.52, 0.3),
+  "Time trial": (g, color) => {
+    shell(g, color, [], 0.52, 0.8); // its tail drawn out to a point down the back
     lacquer(g, new THREE.SphereGeometry(1.03, 24, 6, Math.PI - 0.9, 1.8, Math.PI * 0.52, Math.PI * 0.16), 0x0f172a); // visor
   },
-  Mountain: (g) => (shell(g, 0x4d7c0f, [...row(4, 0.34, 0.3, 0.44), ...row(4, 0.34, 0.55, 0.73)]), peak(g, DARK, 0.6)),
-  Urban: (g) => (shell(g, 0x5eead4, [...row(3, 0.3, 0.34, 0.41, 0.07), ...row(3, 0.3, 0.6, 0.67, 0.07)], 0.53, 0.04), peak(g, 0x5eead4, 0.35)),
-  Race: (g) => shell(g, 0xdc2626, [...row(3, 0.42, 0.28, 0.47, 0.22), ...row(3, 0.42, 0.53, 0.76, 0.22), ...row(2, 1.6, 0.4, 0.6, 0.12)]),
+  Mountain: (g, color) => (shell(g, color, [...row(4, 0.34, 0.3, 0.44), ...row(4, 0.34, 0.55, 0.73)]), peak(g, DARK, 0.6)),
+  Urban: (g, color) => (shell(g, color, [...row(3, 0.3, 0.34, 0.41, 0.07), ...row(3, 0.3, 0.6, 0.67, 0.07)], 0.53, 0.04), peak(g, color, 0.35)),
+  Race: (g, color) => shell(g, color, [...row(3, 0.42, 0.28, 0.47, 0.22), ...row(3, 0.42, 0.53, 0.76, 0.22), ...row(2, 1.6, 0.4, 0.6, 0.12)]),
 };
 // A rider's hair with the part a helmet covers left out, as pressed flat under it. `lid` holds the uniforms: lidFrame
 // takes the hair to the helmet's own unit ball, lidCut is the helmet's `cut`, 0 for no helmet.
@@ -499,31 +504,39 @@ function makeRider() {
   bike.traverse((o) => (o.castShadow = true));
 
   // The rider on it: a loaded character, bent over the bars once when it arrives. After that only the legs move.
-  const rider = { bike, frames, wheels, pose, dress, wear, jersey, coat, look: null, body: null, helmet: "", mood: "Neutral" };
-  const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 } };
+  const rider = { bike, frames, wheels, pose, dress, wear, jersey, shorts, shoes, coat, look: null, body: null, helmet: "", hue: "White", mood: "Neutral" };
+  const kit = { kitBase: { value: new THREE.Color() }, kitAccent: { value: new THREE.Color() }, kitPattern: { value: 0 }, kitNeck: { value: 1.45 }, kitShorts: { value: new THREE.Color(SHORTS.Black) } };
+  const shoe = mat(SHOES.Black, 0.6); // on this rider's feet, whichever body it has
   function jersey(name) { // a name in JERSEYS
     const [base, accent, pattern] = JERSEYS[name];
     kit.kitBase.value.set(base);
     kit.kitAccent.value.set(accent);
     kit.kitPattern.value = pattern;
   }
+  function shorts(name) { // a name in SHORTS
+    kit.kitShorts.value.set(SHORTS[name]);
+  }
+  function shoes(name) { // a name in SHOES
+    shoe.color.set(SHOES[name]);
+  }
   function coat(name) { // a name in PAINTS
     for (const m of coats) m.color.set(PAINTS[name]);
   }
   const lid = { lidFrame: { value: new THREE.Matrix4() }, lidCut: { value: 0 } };
   let worn = null, crown = null, fit = null; // the helmet built on this rider; where it sits and its size, once there is a head
-  function wear(name) { // a name in HELMETS, or "" for none
-    if (worn && worn.userData.name !== name) {
+  function wear(name, hue = rider.hue) { // a name in HELMETS, or "" for none; its colour, a name in HUES
+    if (worn && worn.userData.name !== name + hue) {
       worn.removeFromParent().traverse((o) => (o.geometry?.dispose(), o.material?.map?.dispose(), o.material?.dispose()));
       worn = null;
     }
     rider.helmet = name;
+    rider.hue = hue;
     lid.lidCut.value = 0;
     if (!name || !crown) return;
     if (!worn) {
       bike.add((worn = new THREE.Group()));
-      HELMETS[name](worn);
-      worn.userData.name = name;
+      HELMETS[name](worn, PAINTS[hue]);
+      worn.userData.name = name + hue;
       worn.rotation.z = 0.15; // the back comes down lower than the front
       worn.traverse((o) => (o.castShadow = true));
     }
@@ -549,6 +562,7 @@ function makeRider() {
         if (o.isBone) bone[o.name] = o;
         if (o.material?.name.endsWith(".body")) (skin = o).material = kitted(o.material, kit);
         else if (o.material?.alphaTest) o.material = capped(o.material, lid);
+        else if (o.material?.name === "shoes") o.material = shoe;
       });
       // Facing ahead with the hips over the saddle, scaled so its legs are LEG long.
       body.updateMatrixWorld(true);
@@ -1068,25 +1082,36 @@ faces(n);
   rider.dress(wearing());
   e?.target.blur(); // back to steering
 })();
-const lid = $("lid"), style = $("style"), helmeted = () => (lid.checked ? style.value : ""); // kept for the next ride
+const lid = $("lid"), style = $("style"), hue = $("hue"), helmeted = () => (lid.checked ? style.value : ""); // kept for the next ride
 style.append(...Object.keys(HELMETS).map((name) => new Option(name)));
+hue.append(...HUES.map((name) => new Option(name)));
 lid.checked = localStorage.kickrHelmet !== "off";
 style.value = named(HELMETS, localStorage.kickrHelmetStyle, "Road");
-(lid.onchange = style.onchange = (e) => {
+hue.value = HUES.includes(localStorage.kickrHelmetColor) ? localStorage.kickrHelmetColor : "White";
+(lid.onchange = style.onchange = hue.onchange = (e) => {
   localStorage.kickrHelmet = lid.checked ? "on" : "off";
   localStorage.kickrHelmetStyle = style.value;
-  rider.wear(helmeted());
+  localStorage.kickrHelmetColor = hue.value;
+  rider.wear(helmeted(), hue.value);
   e?.target.blur();
 })();
-const shirt = $("jersey"), coat = $("coat"); // kept for the next ride
+const shirt = $("jersey"), coat = $("coat"), tights = $("shorts"), kicks = $("shoes"); // kept for the next ride
+tights.append(...Object.keys(SHORTS).map((name) => new Option(name)));
+kicks.append(...Object.keys(SHOES).map((name) => new Option(name)));
+tights.value = named(SHORTS, localStorage.kickrShorts, "Black");
+kicks.value = named(SHOES, localStorage.kickrShoes, "Black");
 shirt.append(...Object.keys(JERSEYS).map((name) => new Option(name)));
 coat.append(...Object.keys(PAINTS).map((name) => new Option(name)));
 shirt.value = named(JERSEYS, localStorage.kickrJersey, "Teal");
 coat.value = named(PAINTS, localStorage.kickrPaint, "Blue");
-(shirt.onchange = coat.onchange = (e) => {
+(shirt.onchange = coat.onchange = tights.onchange = kicks.onchange = (e) => {
   localStorage.kickrJersey = shirt.value;
   localStorage.kickrPaint = coat.value;
+  localStorage.kickrShorts = tights.value;
+  localStorage.kickrShoes = kicks.value;
   rider.jersey(shirt.value);
+  rider.shorts(tights.value);
+  rider.shoes(kicks.value);
   rider.coat(coat.value);
   e?.target.blur();
 })();
@@ -1173,8 +1198,10 @@ function addTest() {
   o.to = o.s;
   o.rider.frames[any(["aero", "generic"])].visible = false;
   o.rider.dress(any(LOOKS));
-  o.rider.wear(any(Object.keys(HELMETS)));
+  o.rider.wear(any(Object.keys(HELMETS)), any(HUES));
   o.rider.jersey(any(Object.keys(JERSEYS)));
+  o.rider.shorts(any(Object.keys(SHORTS)));
+  o.rider.shoes(any(Object.keys(SHOES)));
   o.rider.coat(any(Object.keys(PAINTS)));
   o.rider.mood = any(Object.keys(MOODS));
   o.rider.bike.add((o.tag = tag(o.name)));
@@ -1405,8 +1432,10 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     for (const [name, frame] of Object.entries(o.rider.frames)) frame.visible = (name === "aero") === (m.bike === "aero");
     const wears = LOOKS.includes(m.look) ? m.look : "m1";
     if (o.rider.look !== wears) o.rider.dress(wears);
-    o.rider.wear(named(HELMETS, m.helmet, ""));
+    o.rider.wear(named(HELMETS, m.helmet, ""), HUES.includes(m.hue) ? m.hue : "White");
     o.rider.jersey(named(JERSEYS, m.jersey, "Teal"));
+    o.rider.shorts(named(SHORTS, m.shorts, "Black"));
+    o.rider.shoes(named(SHOES, m.shoes, "Black"));
     o.rider.coat(named(PAINTS, m.paint, "Blue"));
     o.rider.mood = named(MOODS, m.mood, "Neutral");
   });
@@ -1425,7 +1454,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), jersey: shirt.value, paint: coat.value, mood: feeling.value, name: me.value };
+    const state = { s: ridden, lane, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
