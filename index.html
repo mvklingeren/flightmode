@@ -73,7 +73,7 @@
   <button id="override" hidden>Override: start now</button></div>
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
-  <input id="say" maxlength="50" placeholder="Enter sends · Esc leaves" aria-label="Chat message" hidden></div>
+  <input id="say" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
 <div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button></div>
 <script type="importmap">
 { "imports": {
@@ -895,6 +895,33 @@ scatter(kit(paint(0x5b4632, cyl(0.09, 0.12, 7.5)), paint(0x5b4632, box(1.8, 0.1,
 scatter(paint(0x1f2937, rod(0.03, 0.03)), 50, 2, (g, j) => wired(g * 50) && wired(g * 50 + 50) && // a wire needs a pole at both ends
   { s: g * 50, off: j ? -4.8 : -6.4, lift: 7.05, aim: [g * 50 + 50, j ? -4.8 : -6.4, 7.05] });
 scatter(kit(paint(0xf4f4f4, box(0.18, 0.9, 0.12)), paint(0xd62828, box(0.19, 0.18, 0.13, 0.88))), 100, 1, (g) => ({ s: g * 100, off: 4.4, yaw: along(g * 100) })); // a post every 100 m
+// Feather flags line the road from the start and on a stretch now and then, the brands taking turns: [name, ink, cloth, trailing stripe].
+// shortcut: made-up brands with the name alone, swap FLAGS (and draw a logo) when the real branding is settled
+const FLAGS = [["BRAXO", "#e2001a", "#f8fafc", "#2563eb"], ["ePedal Works", "#f8fafc", "#0e9aa7", "#0e9aa7"]];
+const flagged = (s) => (s > 0 && s < 200) || drift(s / 500, 95) > 0.62;
+console.assert(flagged(100) && [...Array(200)].some((_, i) => !flagged(i * 50)), "flagged self-check: at the start, and it comes and goes");
+const mast = paint(0x1f2937, cyl(0.02, 0.025, 3.8));
+mast.attributes.uv.array.fill(0.02); // a spot of plain cloth, so the name is not drawn on the mast
+const sail = paint(0xffffff, new THREE.ShapeGeometry(new THREE.Shape().moveTo(0, 0).lineTo(0, 0.86).quadraticCurveTo(0.02, 1, 0.5, 1)
+  .quadraticCurveTo(1, 1, 1, 0.84).lineTo(0.72, 0.08).closePath()).scale(0.85, 3.6, 1).translate(0, 0.7, 0)); // drawn 1 x 1, so its uv is the whole cloth
+FLAGS.forEach(([name, ink, cloth, stripe], k) => {
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  Object.assign(c, { width: 128, height: 512 });
+  g.fillStyle = cloth;
+  g.fillRect(0, 0, 128, 512);
+  g.fillStyle = stripe;
+  g.fillRect(104, 0, 24, 512);
+  g.translate(56, 270);
+  g.rotate(-Math.PI / 2); // the name reads up the flag
+  Object.assign(g, { font: "700 60px system-ui, sans-serif", textAlign: "center", textBaseline: "middle", fillStyle: ink });
+  g.fillText(name, 0, 0, 360);
+  const map = Object.assign(new THREE.CanvasTexture(c), { colorSpace: THREE.SRGBColorSpace });
+  scatter(kit(mast, sail), 15, 2, (g, j) => { // one each side every 15 m, facing riders coming up the road
+    const s = g * 15 + 7;
+    return ((g + j) & 1) === k && flagged(s) && { s, off: j ? 4.9 : -5.4, yaw: along(s) };
+  }, true).material = new THREE.MeshStandardMaterial({ map, vertexColors: true, side: THREE.DoubleSide, roughness: 0.9,
+    emissive: 0x666666, emissiveMap: map }); // the evening sun shines through the cloth from behind, or a white flag would be grey
+});
 const WALLS = [[0.7, 0.22, 0.17], [0.9, 0.86, 0.78], [0.42, 0.3, 0.22]];
 scatter(kit(paint(0xffffff, box(8, 4, 13)), // barn: the roof is a three-sided cylinder on its side
   paint(0x666666, new THREE.CylinderGeometry(5.1, 5.1, 13.8, 3).rotateX(-Math.PI / 2).scale(1, 0.42, 1).translate(0, 5.05, 0))), 200, 1, (g) => {
@@ -1083,6 +1110,16 @@ let angle = 0, km = 0, pace = 0, last; // pace: route metres per second
 
 // Riding together: with ?ride=<any name> in the address, everyone on that address is on this road. The browsers talk
 // directly (WebRTC). Trystero introduces them through public Nostr relays, or through your own with &relay=wss://...
+// Some routers allow no direct link; then the riders need a TURN server to pass their data on. It is named in the address,
+// so nobody's server is in this file: &turn=<user>:<password>@turn.example.org:3478 is one server, and
+// &ice=https://turn.example.org/servers is fetched for a JSON list of them ([{ urls, username, credential }, ...]).
+// Or a rider types /turn <user>:<password>@turn.example.org:3478 in the chat: kept in this browser, out of every address.
+const TURN = /^([^:]+):([^@]+)@(.+)$/;
+const turnServer = (m) => m && { urls: `turn:${m[3]}`, username: m[1], credential: m[2] }; // m: a match of TURN
+const usable = (servers) => { // would the browser take these ICE servers? They come from a link or a rider's typing
+  try { new RTCPeerConnection({ iceServers: servers }).close(); return true; } catch { return false; }
+};
+console.assert("rider:a:b@turn.example.org:3478".match(TURN).slice(1).join("|") === "rider|a:b|turn.example.org:3478" && !TURN.test("turn.example.org:3478"), "turn self-check");
 const others = new Map(); // peer id -> { rider, name, tag, s, lane, to, toLane, v, cadence, angle, heard }
 const ride = query.get("ride");
 // A game holds its riders at the start: waiting until this page's performance.now() reaches go, which the ride's admin sets.
@@ -1168,7 +1205,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.13-alpha"; // bump with every change to main
+const VERSION = "0.16-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1179,20 +1216,27 @@ const show = (name, text) => {
 };
 const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
   ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"],
-  ["/add 5", "adds test riders, until a trainer is connected"]];
+  ["/add 5", "adds test riders, until a trainer is connected"],
+  ["/turn", "user:password@host:port rides through that TURN server when riders do not link; /turn off forgets it"]];
 show("Flightmode", `version ${VERSION} · type /help`);
+show("Flightmode", "decentralized online multiplayer cycling");
 let send = () => {}; // a ride replaces this with passing the line on to the other riders
 const spoke = []; // when this rider sent a line
 const quit = () => {
   field.blur(); // first: a hidden field that still had the focus would swallow the steering keys
   field.hidden = true;
 };
+// A chat line is cut at 50 characters as it is typed or pasted; a /turn line may be longer.
+field.oninput = () => field.value.length > 50 && !/^\/?turn\s/i.test(field.value) && (field.value = field.value.slice(0, 50));
 field.onkeydown = (e) => {
   if (e.key === "Escape") quit();
   if (e.key !== "Enter" || e.isComposing || field.readOnly) return;
   // "/" opens the field without landing in it, so typing /help leaves "help" there
   const text = tidy(field.value), now = performance.now(), help = /^\/?help$/i.test(text), add = /^\/?add(?:\s+(\d+))?$/i.exec(text);
-  const ms = text && !help && !add && pause(spoke, now);
+  // /turn and what follows it, never a chat line, so a mistyped password is not sent to the ride. Without the "/" only what
+  // looks like a server is taken, so "turn left here" is still said. Not tidied: a server line is longer than a chat line.
+  const raw = field.value.trim(), server = /^\/turn\b|^turn(\s+off)?$|^turn\s+\S*@/i.test(raw) ? raw.replace(/^\/?turn\s*/i, "") : null;
+  const ms = text && !help && !add && server === null && pause(spoke, now);
   if (ms) { // too many: the field says so, and gets the line back when it may go
     field.value = "wait...";
     field.readOnly = true;
@@ -1205,6 +1249,14 @@ field.onkeydown = (e) => {
     const n = Math.min(SHOWN, +(add[1] ?? 1));
     for (let i = 0; i < n; i++) addTest();
     show("Flightmode", `${n} test rider${n === 1 ? "" : "s"} added`);
+  } else if (server !== null) {
+    const was = localStorage.kickrTurn, m = server.match(TURN);
+    if (/^off$/i.test(server)) localStorage.removeItem("kickrTurn");
+    else if (m && usable([turnServer(m)])) localStorage.kickrTurn = server;
+    else if (server) show("Flightmode", "that is not user:password@host:port");
+    show("Flightmode", localStorage.kickrTurn ? "TURN server set" : "no TURN server"); // no host either: screens get shared
+    // A ride takes its servers when it is joined. Reloading drops a trainer, which only a click can connect again.
+    if (ride && localStorage.kickrTurn !== was) demo ? location.reload() : show("Flightmode", "reload the page to ride with it");
   } else if (text) {
     spoke.push(now);
     send(text);
@@ -1228,12 +1280,18 @@ addEventListener("keydown", (e) => {
 // rider is the admin and keeps the directory: every ASK ms each rider tells the admin where they are and hears back
 // which riders are around them, SHOWN at most. Positions go to those riders only, so a rider's work does not grow with the ride.
 const SHOWN = 32, ASK = 2000; // other riders drawn at most (an even number); ms between questions to the admin
-if (ride) import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm").then(({ joinRoom, scale }) => {
+const ice = query.get("ice"), own = [query.get("turn"), localStorage.kickrTurn].map((t) => turnServer(t?.match(TURN))).filter(Boolean);
+if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm"), // a list that does not come within 5 s is done without
+  /^https:/.test(ice) ? fetch(ice, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => []) : []]).then(([{ joinRoom, scale }, fetched]) => {
+  let turnConfig = [...(Array.isArray(fetched) ? fetched : []), ...own];
+  if (!usable(turnConfig)) turnConfig = []; // one the browser refuses must not stop the ride
+  const n = turnConfig.length; // said in the chat, as a phone has no console to tell why riders do not link
+  if (ice || own.length) show("Flightmode", n ? `riding with ${n} TURN server${n === 1 ? "" : "s"}` : "no usable TURN server, riding without");
   // Riders whose page has another route, or talks another way, get another room, so nobody is drawn on a road that is not there.
   const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB] : [BENDS, HILLS]), "start"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
   const relay = query.get("relay");
   const room = joinRoom({ appId: "kickr-ride", password: ride, use: [scale()], identity: "none", // a new rider per tab, nothing stored
-    ...(relay && { relayConfig: { urls: [relay] } }) }, `${ride}-${route}`);
+    ...(relay && { relayConfig: { urls: [relay] } }), ...(turnConfig.length && { turnConfig }) }, `${ride}-${route}`);
   const here = room.makeAction("here"), claim = room.makeAction("admin"), ask = room.makeAction("near", { kind: "request" });
   const since = Date.now(); // when this rider arrived: the admin is whoever arrived first
   let self = ""; // this page's peer id, only needed to settle two riders arriving in the same millisecond
