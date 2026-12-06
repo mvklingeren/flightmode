@@ -8,8 +8,8 @@
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
      A ride with a password: add &key=<password>, or type /ride <name> <password> in the chat. The first one in sets it
      The public rides are in rides.json and under the Rides button, which opens by itself on an address without a ride. They have no admin: each starts by the clock, again and again
-     Climb a mountain pass instead of the countryside: add scenery=mountain to the address
-     A ride is laps of one road: out on the right, round at the far turn, back on the other side under FINISH, and round again -->
+     Climb a mountain pass instead of the countryside: add scenery=mountain to the address, or scenery=<a route in routes.json>
+     A ride is laps of one one-way road: the line stands again where each lap ends -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
   canvas { display: block; cursor: grab; }
@@ -112,7 +112,11 @@ const query = new URLSearchParams(location.search), ride = query.get("ride"), ke
 // admin and runs by the clock (see clock), on the scenery the list gives it. With a password the name is a ride like any other.
 const RIDES = await fetch("rides.json").then((r) => r.json()).catch(() => []);
 const listed = !key && RIDES.find((r) => r.name === ride);
-const MOUNTAIN = (listed ? listed.scenery : query.get("scenery")) === "mountain";
+// The routes, routes.json: { <scenery>: { name, road: [[metres, grade %], ...], hairpins: [km, ...] } }. Each is one lap of
+// mountain road as data (see build). It starts and ends level, at the same height, and a hairpin is at that km of the lap.
+const ROUTES = await fetch("routes.json").then((r) => r.json()).catch(() => ({}));
+const SCENERY = listed ? listed.scenery : query.get("scenery"), ROUTE = Object.hasOwn(ROUTES, SCENERY) ? ROUTES[SCENERY] : null;
+const MOUNTAIN = SCENERY === "mountain" || !!ROUTE;
 
 // FTMS Indoor Bike Data (0x2AD2): flag bits say which fields follow, in this order.
 function parseBikeData(dv) {
@@ -707,13 +711,15 @@ console.assert(hash(7, 3) === hash(7, 3) && hash(7, 3) !== hash(3, 7) && hash(-7
 // climb in legs lying nearly across the slope and joined by hairpins, a level top, and the same down the far side.
 // A leg turns back only as far as PEAK (79 degrees) from straight up the slope, so a hairpin is 158 degrees, not 180, and
 // the road is still one sideways position for every s: that is what the ground sheet, scatter and stand() are built on.
+// A route from routes.json is built the same way, every pass alike: its stretches give the grade, and at each of its
+// hairpins the road turns back across the slope, as far as the generated legs reach, then climbs on up the middle.
 // A hairpin is tightest (TIGHT m) where it points up the slope and eases out toward the legs, because things beside the
 // road are offset along x, and that only keeps the road its own width where it bends gently at a steep heading.
 const DS = 0.5, PEAK = 1.38, TIGHT = 7, CLIMB = ["mountain", DS, PEAK, TIGHT]; // CLIMB is this road's name among riders
-const ROAD = { x: [0], h: [0], y: [0], g: [0], u: [0], sum: [0] }; // every DS of s: sideways, heading, height, grade, metres of road, heights added up; top: s on the first top
+const ROAD = { x: [0], h: [0], y: [0], g: [0], u: [0], sum: [0], pass: [0] }; // every DS of s: sideways, heading, height, grade, metres of road, heights added up; pass: s where each pass starts
 let passes = 0;
 function build() {
-  const r = (k) => hash(passes, 200 + k), DU = 0.1, start = r(1) < 0.5 ? 1 : -1, hairpin = (h) => Math.cos(h) ** 2 / TIGHT;
+  const r = (k) => hash(ROUTE ? 0 : passes, 200 + k), DU = 0.1, start = r(1) < 0.5 ? 1 : -1, hairpin = (h) => Math.cos(h) ** 2 / TIGHT;
   let x = ROAD.x.at(-1), h = ROAD.h.at(-1), y = ROAD.y.at(-1), g = ROAD.g.at(-1), u = ROAD.u.at(-1), s = (ROAD.x.length - 1) * DS, next = s + DS;
   // Ride on until done(), turning toward heading aim() by at most turn(h) radians a metre, the grade easing toward grade().
   const go = (aim, turn, grade, done) => {
@@ -731,7 +737,8 @@ function build() {
     }
   };
   // Gentle bends for `far` m of road, drawn back to the middle of the valley or the top.
-  const wander = (far, end = u + far) => go(() => clamp(0.3 * Math.sin(u / 170 + r(0) * 6) - x / 300, -0.5, 0.5), () => 1 / 60, () => 0, () => u > end);
+  const bends = () => clamp(0.3 * Math.sin(u / 170 + r(0) * 6) - x / 300, -0.5, 0.5);
+  const wander = (far, end = u + far) => go(bends, () => 1 / 60, () => 0, () => u > end);
   // One leg across the slope and the hairpin into it; legs get shorter higher up. The grade eases off through the hairpin.
   const leg = (i, sign, base) => {
     const dir = i % 2 ? -start : start, reach = 130 - 0.3 * (y - base) + 30 * r(10 + i), grade = sign * (0.07 + 0.015 * r(40 + i));
@@ -739,14 +746,29 @@ function build() {
     go(() => dir * PEAK, hairpin, () => (level() ? 0 : Math.abs(h - dir * PEAK) > 0.2 ? 0.55 : 1) * grade, () => dir * x > reach);
   };
   const base = y, legs = 11 + Math.floor(r(2) * 5);
-  wander(900 + 600 * r(3));
-  for (let i = 0; i < legs; i++) leg(i, 1, base);
-  go(() => 0, hairpin, () => 0, () => Math.abs(h) < 0.05);
-  ROAD.top ??= s + 100; // the parcours turns round here
-  wander(400 + 400 * r(4));
-  for (let i = 0; y > base + 5; i++) leg(i, -1, base);
+  if (ROUTE) {
+    const from = u, turns = ROUTE.hairpins.map((km) => from + km * 1000), ends = [];
+    for (const [metres] of ROUTE.road) ends.push((ends.at(-1) ?? from) + metres);
+    // The stretch and the hairpin the road has come to, the side this leg heads for, whether it has got there, and whether
+    // it is still in the hairpin. A leg sets off for the hairpin 80 m before it, so that the road doubles back there.
+    let i = 0, k = 0, dir = start, out = true, bent = false;
+    go(() => ((out ||= dir * x > 130) && !(turns[k] - u < 80) ? bends() : dir * PEAK),
+      (h) => (bent ? hairpin(h) : Math.min(hairpin(h), 1 / 40)), () => ROUTE.road[i][1] / 100, () => {
+        if (u >= turns[k]) [k, dir, out, bent] = [k + 1, -dir, false, true];
+        bent &&= dir * h < 1;
+        while (u >= ends[i]) i++;
+        return i === ends.length;
+      });
+  } else {
+    wander(900 + 600 * r(3));
+    for (let i = 0; i < legs; i++) leg(i, 1, base);
+    go(() => 0, hairpin, () => 0, () => Math.abs(h) < 0.05);
+    wander(400 + 400 * r(4));
+    for (let i = 0; y > base + 5; i++) leg(i, -1, base);
+  }
   go(() => 0, hairpin, () => 0, () => Math.abs(h) < 0.05);
   passes++;
+  ROAD.pass.push(s);
 }
 const look = (list, s) => { // the table's value at s; before the start the road runs straight and level
   const f = Math.max(0, s / DS), i = Math.floor(f);
@@ -760,12 +782,20 @@ const roadY = MOUNTAIN ? (s) => look(ROAD.y, s) : (s) => wave(HILLS, s);
 const roadDY = MOUNTAIN ? (s) => look(ROAD.g, s) * Math.hypot(1, roadDX(s)) : (s) => rate(HILLS, s);
 const dist = MOUNTAIN ? (s) => look(ROAD.u, s) + Math.min(s, 0) : (s) => s; // metres of road from the start
 const stretch = MOUNTAIN ? (s) => Math.hypot(1, roadDX(s)) : () => 1; // metres of road per metre of s, for other riders' speed
-// The parcours is a loop on this one road: out on the right to FAR, round, back on the other side past the line at GATE
-// to HOME, and round again for the next lap. The line lies ahead of the start grid, so the riders waiting there see it.
-// On the mountain the far turn is on the first top: up the pass and back down.
-const GATE = 25, HOME = -40, FAR = MOUNTAIN ? (look(ROAD.x, 0), ROAD.top) : 1500;
-const way = (head) => (Math.cos(head) < 0 ? -1 : 1); // a heading is 0 riding out, π riding back, 2π out again: +1 out, -1 back
-console.assert(FAR > 1000 && way(0) === 1 && way(Math.PI) === -1 && way(4 * Math.PI) === 1, "parcours self-check");
+// The parcours is one-way: the road runs on, and a lap ends at the next line. A line stands GATE m into every mountain
+// pass (up, over the top and down the far side) and every LAP m of countryside. The first lies ahead of the start grid,
+// so the riders waiting there see it.
+const GATE = 25, LAP = 3000;
+const line = (n) => { // s of line n
+  while (MOUNTAIN && ROAD.pass.length <= n) build();
+  return GATE + (MOUNTAIN ? ROAD.pass[n] : n * LAP);
+};
+const laps = (s) => { // lines at s or behind it
+  let n = 0;
+  while (line(n) <= s) n++;
+  return n;
+};
+console.assert(!laps(0) && laps(GATE) === 1 && line(1) > 1000 && laps(line(1) - 1) === 1 && laps(line(1)) === 2, "parcours self-check");
 const steep = (s) => Math.abs(roadDX(s)) > 0.7; // on a leg across the slope, where things lined up along s would stretch along the road
 // Mountain ground: the slope takes the road's height averaged over 60 m of s, so legs lie on it and hairpins are cut
 // into it; peaks rise either side of the hairpins. Near the road it is the road's own height, level across: on a leg
@@ -966,8 +996,8 @@ FLAGS.forEach(([name, ink, cloth, stripe], k) => {
   }, true).material = new THREE.MeshStandardMaterial({ map, vertexColors: true, side: THREE.DoubleSide, roughness: 0.9,
     emissive: 0x666666, emissiveMap: map }); // the evening sun shines through the cloth from behind, or a white flag would be grey
 });
-// The line: one festive gantry over the road at GATE. Riders setting out see START over their side and riders coming
-// back see FINISH over theirs, with the flags' brands over the other half. Beyond each turn a barrier closes the road.
+// The line: one festive gantry over the road, moved on to the line the rider meets next. It says START over the riders'
+// side on the first line and FINISH on every later one, with the flags' brands over the other half.
 // A thing is stood on the centre line at s, square to the road and tilted with it, so its foot lies on the tarmac.
 const put = (thing, s, yaw = 0) => {
   thing.position.copy(spot(s, 0));
@@ -983,7 +1013,7 @@ const put = (thing, s, yaw = 0) => {
     ...[-post, post].flatMap((x) => [[0, 6.95, 0], [0.3, 6.6, 0.15], [-0.28, 6.55, -0.1]].map(([dx, y, z], i) => paint(FEST[i + (x > 0 ? 1 : 0)], blob(0.3, x + dx, y, z)))), // balloons
     ...Array.from({ length: 8 * HALF }, (_, i) => paint((i + (i >> 1)) & 1 ? 0x0f172a : 0xf8fafc, // the line: two rows of checks
       box(0.5, 0.02, 0.5).translate((i >> 1) / 2 - HALF + 0.25, 0, (i & 1) / 2 - 0.25)))), flat);
-  const banner = (word, yaw) => { // 96 px a metre: checks at both ends, the brands on the left, the word over the right-hand lane
+  const banner = (word) => { // 96 px a metre: checks at both ends, the brands on the left, the word over the right-hand lane
     const c = document.createElement("canvas"), g = c.getContext("2d"), w = 96 * WIDE, slot = (w / 2 - 84) / FLAGS.length;
     Object.assign(c, { width: w, height: 144 });
     g.fillStyle = "#f8fafc";
@@ -1000,15 +1030,20 @@ const put = (thing, s, yaw = 0) => {
       g.fillText(name, 66 + (k + 0.5) * slot, 74, slot - 32);
     });
     const map = Object.assign(new THREE.CanvasTexture(c), { colorSpace: THREE.SRGBColorSpace });
-    frame.add(new THREE.Mesh(new THREE.PlaneGeometry(WIDE, 1.55).translate(0, 5.325, 0.16).rotateY(yaw),
-      new THREE.MeshStandardMaterial({ map, roughness: 0.9, emissive: 0x666666, emissiveMap: map }))); // lit from behind, like the flags
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(WIDE, 1.55).translate(0, 5.325, 0.16),
+      new THREE.MeshStandardMaterial({ map, roughness: 0.9, emissive: 0x666666, emissiveMap: map })); // lit from behind, like the flags
+    frame.add(sign);
+    return sign;
   };
-  banner("START", 0); // faces the riders setting out
-  banner("FINISH", Math.PI);
-  put(frame, GATE);
-  const bar = kit(...Array.from({ length: 2 * HALF }, (_, i) => paint(i & 1 ? 0xf8fafc : 0xd62828, box(1, 0.3, 0.1, 0.7).translate(i - HALF + 0.5, 0, 0))),
-    ...[0.5 - HALF, 0, HALF - 0.5].map((x) => paint(0x475569, box(0.1, 0.7, 0.5).translate(x, 0, 0))));
-  for (const s of [FAR + HALF + 1, HOME - HALF - 1]) put(new THREE.Mesh(bar, flat), s);
+  const start = banner("START"), finish = banner("FINISH");
+  let shown;
+  fills.push(() => { // a line stays until it is 50 m behind the rider
+    const n = laps(ridden - 50);
+    if (n === shown) return;
+    put(frame, line((shown = n)));
+    start.visible = !n;
+    finish.visible = !!n;
+  });
 }
 const WALLS = [[0.7, 0.22, 0.17], [0.9, 0.86, 0.78], [0.42, 0.3, 0.22]];
 scatter(kit(paint(0xffffff, box(8, 4, 13)), // barn: the roof is a three-sided cylinder on its side
@@ -1101,11 +1136,11 @@ function beside(s, lane, out) {
   const t = MOUNTAIN ? s - (lane * roadDX(s)) / Math.hypot(1, roadDX(s)) : s, x = roadX(t) + lane * Math.hypot(1, roadDX(t));
   return out.set(x, land(x, t), -t);
 }
-// Stand another rider's bike on the road at route distance s, `lane` metres right of the centre line, turned `head` from riding out.
-function stand(bike, s, lane, head = 0) {
+// Stand another rider's bike on the road at route distance s, `lane` metres right of the centre line.
+function stand(bike, s, lane) {
   const bend = roadDX(s), wide = Math.hypot(1, bend);
   beside(s, lane, bike.position);
-  bike.rotation.set(0, Math.PI / 2 - Math.atan(bend) + head, Math.atan((Math.cos(head) * roadDY(s)) / wide));
+  bike.rotation.set(0, Math.PI / 2 - Math.atan(bend), Math.atan(roadDY(s) / wide));
 }
 {
   const g = new THREE.Group();
@@ -1205,8 +1240,8 @@ const axis = (plus, minus) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 
 const LEFT_EDGE = 0.4, RIGHT_EDGE = HALF - 0.4; // lane is metres right of the centre line as the rider sees it: each keeps to their own side, tyres on the tarmac
 let demo = true, meter = 0, cruise = live.speed, lane = 1.5, steer = 0; // meter: when the power meter last sent watts
 let ridden = 0, slope = 0, laid; // metres along the route, climb per metre of road there, ground row last laid
-let angle = 0, km = 0, pace = 0, last; // pace: route metres per second, negative on the way back
-let head = 0, bound = 0, round = null, gone = 0; // heading; in a U-turn, the heading it ends on and the s it goes round; metres of road covered, for places
+let angle = 0, km = 0, pace = 0, last; // pace: route metres per second
+let gone = 0; // metres of road covered, for places
 
 // Riding together: with ?ride=<any name> in the address, everyone on that address is on this road. The browsers talk
 // directly (WebRTC). Trystero introduces them through public Nostr relays, or through your own with &relay=wss://...
@@ -1220,7 +1255,7 @@ const usable = (servers) => { // would the browser take these ICE servers? They 
   try { new RTCPeerConnection({ iceServers: servers }).close(); return true; } catch { return false; }
 };
 console.assert("rider:a:b@turn.example.org:3478".match(TURN).slice(1).join("|") === "rider|a:b|turn.example.org:3478" && !TURN.test("turn.example.org:3478"), "turn self-check");
-const others = new Map(); // peer id -> { rider, name, tag, s, lane, head, to, toLane, toHead, p, v, cadence, angle, heard }; lane is metres right of the centre line riding out
+const others = new Map(); // peer id -> { rider, name, tag, s, lane, to, toLane, p, v, cadence, angle, heard }; lane is metres right of the centre line
 // A game holds its riders at the start: waiting until this page's performance.now() reaches go, which the ride's admin sets.
 let waiting = !!ride, go;
 // What a countdown shows with `ms` to go: whole seconds, rounded up, so it reads 0:00 only once it is over.
@@ -1316,8 +1351,8 @@ function leave(id) {
 let tests = 0;
 const any = (list) => list[Math.floor(Math.random() * list.length)];
 function addTest() {
-  const dir = way(head), [s, side] = grid(tests++), toLane = dir * side, toHead = dir < 0 ? Math.PI : 0;
-  const o = { rider: makeRider(), name: `Test ${tests}`, s: ridden + dir * (3 - s), lane: toLane, toLane, head: toHead, toHead, p: gone + 3 - s, angle: 0,
+  const [s, toLane] = grid(tests++);
+  const o = { rider: makeRider(), name: `Test ${tests}`, s: ridden + 3 - s, lane: toLane, toLane, p: gone + 3 - s, angle: 0,
     road: (cruise / 3.6) * (0.95 + Math.random() * 0.1), v: 0, cadence: 85, heard: Infinity }; // heard: never silent, so never dropped
   o.to = o.s;
   o.rider.frames[any(["aero", "generic"])].visible = false;
@@ -1358,7 +1393,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.23-alpha"; // bump with every change to main
+const VERSION = "0.25-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1451,7 +1486,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   const n = turnConfig.length; // said in the chat, as a phone has no console to tell why riders do not link
   if (ice || own.length) show("Flightmode", n ? `riding with ${n} TURN server${n === 1 ? "" : "s"}` : "no usable TURN server, riding without");
   // Riders whose page has another route, or talks another way, get another room, so nobody is drawn on a road that is not there.
-  const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB] : [BENDS, HILLS]), "loop"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
+  const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB, ROUTE] : [BENDS, HILLS]), "one-way"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
   const relay = query.get("relay");
   // The ride's password is part of the key its riders find each other with, so nobody without it can link up with them,
   // whatever their page does. Nobody keeps it: the first one in sets it, and a ride of the same name without it is another ride.
@@ -1493,7 +1528,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   const answer = (id) => {
     const now = performance.now();
     return { ...around(new Map([...riders].map(([k, r]) => [k, { s: r.s + (r.v * (now - r.at)) / 1000, p: r.p + (Math.abs(r.v) * (now - r.at)) / 1000 }])), id, SHOWN),
-      at: ridden, head, p: gone };
+      at: ridden, p: gone };
   };
   claim.onMessage((m, { peerId }) => {
     if (!Number.isFinite(m?.since) || !Number.isFinite(m.now)) return;
@@ -1533,12 +1568,10 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     if (waiting && Number.isInteger(a.spot) && a.spot >= 0 && a.spot < 1e4) {
       [ridden, lane] = grid(a.spot);
       gone = ridden;
-    } else if (!waiting && !met && km < 0.2 && !far(Number.isFinite(a.p) ? a.p : a.at)) { // someone who has only just set off joins the ride just behind its admin, riding the same way,
-      const dir = way(a.head), back = 5 + Math.random() * 10; // each at their own spot, or riders arriving together would ride inside one another
-      ridden = a.at - dir * back;
+    } else if (!waiting && !met && km < 0.2 && !far(Number.isFinite(a.p) ? a.p : a.at)) { // someone who has only just set off joins the ride just behind its admin,
+      const back = 5 + Math.random() * 10; // each at their own spot, or riders arriving together would ride inside one another
+      ridden = a.at - back;
       gone = (Number.isFinite(a.p) ? a.p : a.at) - back;
-      head = dir < 0 ? Math.PI : 0;
-      round = null;
       lane = 0.4 + Math.random() * (RIGHT_EDGE - 0.4);
     }
     met = true;
@@ -1559,7 +1592,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     } else if (boss) ask.request({ s: ridden, v: pace, p: gone }, { target: boss.id, timeoutMs: ASK }).then(told, () => {});
   }, ASK);
   here.onMessage((m, { peerId }) => {
-    if (![m?.s, m?.lane, m?.head, m?.p, m?.v, m?.cadence].every(Number.isFinite) || far(m.p)) return; // not heard: 5 s of that and they are gone from this page
+    if (![m?.s, m?.lane, m?.p, m?.v, m?.cadence].every(Number.isFinite) || far(m.p)) return; // not heard: 5 s of that and they are gone from this page
     let o = others.get(peerId);
     if (!o) {
       if (others.size >= SHOWN) { // the screen is full: only a rider clearly nearer than the furthest one shown takes its place
@@ -1567,13 +1600,13 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
         if (Math.abs(m.s - ridden) + 10 > Math.abs(f.s - ridden)) return;
         leave(far);
       }
-      o = { rider: makeRider(), s: m.s, lane: m.lane, head: m.head, angle: 0 };
+      o = { rider: makeRider(), s: m.s, lane: m.lane, angle: 0 };
       world.add(o.rider.bike);
       others.set(peerId, o);
     }
-    Object.assign(o, { to: m.s, toLane: clamp(m.lane, -RIGHT_EDGE, RIGHT_EDGE), toHead: m.head, p: m.p, v: clamp(m.v, -40, 40),
+    Object.assign(o, { to: m.s, toLane: clamp(m.lane, -RIGHT_EDGE, RIGHT_EDGE), p: m.p, v: clamp(m.v, -40, 40),
       cadence: clamp(m.cadence, 0, 200), heard: performance.now() });
-    if (Math.abs(m.s - o.s) > 30 || Math.abs(m.head - o.head) > 4) Object.assign(o, { s: m.s, head: m.head }); // they jumped to the ride: appear there instead of racing over
+    if (Math.abs(m.s - o.s) > 30) o.s = m.s; // they jumped to the ride: appear there instead of racing over
     const name = String(m.name ?? "").slice(0, 20);
     if (name !== o.name) {
       o.tag?.material.map.dispose();
@@ -1605,7 +1638,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   setInterval(() => {
     // To the riders the admin named. Until it has answered, and in a ride small enough that everyone is near, to everyone.
     const peers = room.getPeers(), to = near.filter((id) => id in peers);
-    const state = { s: ridden, lane: lane * Math.cos(head), head, p: gone, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
+    const state = { s: ridden, lane, p: gone, v: pace, cadence: live.cadence, bike: pick.value, look: wearing(), helmet: helmeted(), hue: hue.value, jersey: shirt.value, shorts: tights.value, shoes: kicks.value, paint: coat.value, mood: feeling.value, name: me.value };
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
@@ -1678,8 +1711,7 @@ const frame = (now) => {
     const [wait, left] = clock(listed.minutes, Date.now());
     if (wait && !waiting) { // the ride is over: everyone is back at the start, where the spots are handed out again
       show("Flightmode", `ride over after ${km.toFixed(1)} km, the next one starts by itself`);
-      ridden = gone = km = head = 0; // riding out again, with nothing covered
-      round = null;
+      ridden = gone = km = 0; // setting out again, with nothing covered
     }
     waiting = wait;
     go = now + left;
@@ -1695,26 +1727,15 @@ const frame = (now) => {
   if ((turn < 0 && lane <= LEFT_EDGE) || (turn > 0 && lane >= RIGHT_EDGE)) turn = 0; // straighten up at the edge
   steer += (turn - steer) * Math.min(1, dt * 6);
   lane = Math.min(RIGHT_EDGE, Math.max(LEFT_EDGE, lane + steer * 1.8 * Math.min(1, mps / 3) * dt));
-  const bend = roadDX(ridden), wide = Math.hypot(1, bend), rise = roadDY(ridden), was = ridden, off = lane * Math.cos(head);
+  const bend = roadDX(ridden), wide = Math.hypot(1, bend), rise = roadDY(ridden), was = ridden;
   // Round a hairpin the inside lane is far shorter than the centre line, so there the speed goes by this rider's own path.
-  const speed = mps / (MOUNTAIN ? beside(ridden + 0.05, off, T).distanceTo(beside(ridden - 0.05, off, P)) / 0.1 : Math.hypot(wide, rise)); // route m/s
-  if (round === null && (way(head) < 0 ? ridden <= HOME : ridden >= FAR)) [round, bound] = [way(head) < 0 ? HOME : FAR, head + Math.PI];
-  if (round === null) {
-    pace = way(head) * speed;
-    ridden += pace * dt;
-    gone += speed * stretch(ridden) * dt;
-  } else { // a U-turn to the left: half a circle round the centre line, as wide as this rider is from it, in a second or more
-    const to = Math.min(bound, head + Math.min(speed / lane, 2.5) * dt);
-    gone += lane * (to - head);
-    head = to;
-    ridden = round + lane * Math.sin(head);
-    pace = 0;
-    if (head === bound) round = null;
-  }
-  if ((was < GATE) !== (ridden < GATE)) play(ridden < GATE ? "finish" : "start", 0.5); // over the line
-  slope = (Math.cos(head) * rise) / wide;
-  world.rotation.y = Math.atan(bend) - head;
-  beside(ridden, lane * Math.cos(head), world.position).applyEuler(world.rotation).negate();
+  pace = mps / (MOUNTAIN ? beside(ridden + 0.05, lane, T).distanceTo(beside(ridden - 0.05, lane, P)) / 0.1 : Math.hypot(wide, rise));
+  ridden += pace * dt;
+  gone += pace * stretch(ridden) * dt;
+  if (laps(was) !== laps(ridden)) play(laps(was) ? "finish" : "start", 0.5); // over the line: setting out, or a lap done
+  slope = rise / wide;
+  world.rotation.y = Math.atan(bend);
+  beside(ridden, lane, world.position).applyEuler(world.rotation).negate();
   bike.rotation.set(steer * 0.14, Math.PI / 2 - steer * 0.1, Math.atan(slope));
   angle -= (live.cadence / 60) * 2 * Math.PI * dt;
   km += (mps * dt) / 1000;
@@ -1726,17 +1747,14 @@ const frame = (now) => {
       continue;
     }
     if (o.road) { // a test rider: road m/s, as route metres per second here, or it races along a mountain leg 5 m of road per metre of route
-      // shortcut: a test rider turns round on the spot and swings across the road, ride the half circle if that looks wrong
-      if (way(o.toHead) < 0 ? o.to <= HOME : o.to >= FAR) Object.assign(o, { toHead: o.toHead + Math.PI, toLane: -o.toLane });
-      const wide = Math.hypot(1, roadDX(o.s)), rise = roadDY(o.s), dir = way(o.toHead);
-      o.v = waiting ? 0 : (dir * o.road * (1 - (3 * dir * rise) / wide)) / Math.hypot(wide, rise);
+      const wide = Math.hypot(1, roadDX(o.s)), rise = roadDY(o.s);
+      o.v = waiting ? 0 : (o.road * (1 - (3 * rise) / wide)) / Math.hypot(wide, rise);
     }
     o.to += o.v * dt; // between updates they carry on at their last speed
     o.s += o.v * dt + (o.to - o.s) * Math.min(1, dt * 4);
     o.p += Math.abs(o.v) * stretch(o.s) * dt;
     o.lane += (o.toLane - o.lane) * Math.min(1, dt * 6);
-    o.head += (o.toHead - o.head) * Math.min(1, dt * 6);
-    stand(o.rider.bike, o.s, o.lane, o.head);
+    stand(o.rider.bike, o.s, o.lane);
     o.rider.pose((o.angle -= (o.cadence / 60) * 2 * Math.PI * dt));
     for (const w of o.rider.wheels) w.rotation.z -= ((Math.abs(o.v) * stretch(o.s)) / 0.34) * dt;
   }
@@ -1762,10 +1780,13 @@ const GRADE_STEP = 0.5, GRADE_MIN = -10, GRADE_MAX = 16; // % per press; a KICKR
 console.assert(HILLS.reduce((sum, [amp, len]) => sum + (200 * Math.PI * amp) / len, 0) <= -GRADE_MIN, "hills steeper than GRADE_MIN");
 if (MOUNTAIN) {
   console.assert(ROAD.g.every((g) => g * 100 > GRADE_MIN && g * 100 < GRADE_MAX) && ROAD.h.every((h) => Math.abs(h) <= PEAK + 1e-9), "mountain self-check: grade and heading");
-  const s = ROAD.h.findIndex((h) => Math.abs(h) > PEAK - 1e-6) * DS + 4, h = Math.atan(roadDX(s)); // on the first leg
+  const s = ROAD.h.findIndex((h, i) => Math.abs(h) > PEAK - 1e-6 && Math.abs(ROAD.h[i + 16]) > PEAK - 1e-6) * DS + 4, h = Math.atan(roadDX(s)); // on the first leg, not where a route only turns into its hairpin
   console.assert(Math.abs(land(roadX(s) + 3 * Math.cos(h), s - 3 * Math.sin(h)) - roadY(s)) < 0.02, "mountain self-check: the road is level across");
   console.assert(!clear(roadX(s) + 2, s, 3) && clear(roadX(s) + 40, s, 3), "clear self-check");
-  console.assert(FAR > s && Math.abs(look(ROAD.g, FAR)) < 0.01 && !steep(FAR), "mountain self-check: the parcours turns round on the level top");
+  console.assert(Math.abs(look(ROAD.g, line(1))) < 0.05 && !steep(line(1)), "mountain self-check: the line of the next lap stands on the valley road");
+  const lap = ROUTE?.road.reduce((sum, [metres]) => sum + metres, 0), end = ROAD.pass[1];
+  console.assert(!ROUTE || (Math.abs(look(ROAD.y, end)) < 2 && Math.abs(look(ROAD.u, end) - lap) < 30 && ROUTE.hairpins.every((km) => km * 1000 < lap)),
+    "route self-check: a lap is as long as its stretches and ends at the height it starts from");
 }
 const ZWIFT = ["0000fc82-0000-1000-8000-00805f9b34fb", "00000001-19ca-4651-86e5-fa29dcdd09d1"];
 const zwiftChar = (n) => `0000000${n}-19ca-4651-86e5-fa29dcdd09d1`; // 2 = buttons, 3 = write, 4 = handshake reply
