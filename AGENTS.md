@@ -4,7 +4,7 @@ Notes for AI agents working in this repo.
 
 ## What this is
 
-Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`) the three sounds in `sounds/`, `rides.json`, the public rides under the Rides button (`name`, `minutes`, and `scenery` for the mountain or a route), and `routes.json`, the designed routes. A listed ride has no admin: every page starts and restarts it by the clock (`clock()`), so only a commit to `rides.json` changes one.
+Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`) the three sounds in `sounds/`, the sky in `sky/`, `rides.json`, the public rides under the Rides button (`name`, `minutes`, and `scenery` for the mountain or a route), and `routes.json`, the designed routes. A listed ride has no admin: every page starts and restarts it by the clock (`clock()`), so only a commit to `rides.json` changes one.
 
 ## Riders
 
@@ -35,6 +35,11 @@ python3 routes/make.py
 
 - The script asks brouter.de for the road, which routes a bicycle over OpenStreetMap and adds heights. So the routes are not CC0 like the riders: the road data is © OpenStreetMap contributors, under the ODbL.
 - It keeps only the grade of every 500 m and where the road doubles back. Descents steeper than 9.5 % are cut to that, because a trainer takes no more.
+
+## Sky
+
+- There are two skies, picked with "Use HDR sky" in the settings and kept in `localStorage.kickrSky`: the photo (the default) and the painted evening it replaced. `SKIES` holds what goes with each: the haze, the light, the far ridges and how near the fog starts.
+- The photo, `sky/kloofendal_48d_partly_cloudy_puresky_2k.hdr`, is a CC0 sky alone from Poly Haven, downloaded only when it is chosen. It is let down by `SINK` degrees as it loads, so the band of cloud on its horizon sinks behind our land. `SUN_IN_SKY` turns it so its sun stands where the light `sun` comes from. The helmets mirror it once it has loaded.
 
 ## Sounds
 
