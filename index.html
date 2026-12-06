@@ -221,7 +221,7 @@ const SKIES = {
   photo: { haze: 0xa9c3e0, sun: 0xfff3e0, sky: 0xd6e4ff, snow: 0xf2f4f8, ridges: MOUNTAIN ? [0x96a3b2, 0x7f8d9c] : [0x9fb0a8, 0x86998e], near: MOUNTAIN ? 500 : 250 },
   painted: { haze: 0xf6cfd3, sun: 0xffc9a0, sky: 0xffd6de, snow: 0xf8dcd6, ridges: MOUNTAIN ? [0x9a8fb4, 0x857e9c] : [0xa59cc8, 0x9093b4], near: MOUNTAIN ? 300 : 120 },
 };
-// The photo is a CC0 sky alone from Poly Haven, loaded when first chosen. It is let down by SINK degrees, so the band of
+// The photo is "Kloofendal 48d Partly Cloudy (Pure Sky)" by Greg Zaal, CC0 from Poly Haven, loaded when first chosen. It is let down by SINK degrees, so the band of
 // cloud on its horizon sinks behind our land and we don't ride above the clouds; the top of the sky is stretched to fill.
 // SUN_IN_SKY turns it so its sun stands where the light comes from.
 const SINK = 8, SUN_IN_SKY = 0.5;
@@ -1577,7 +1577,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.30-alpha"; // bump with every change to main
+const VERSION = "0.31-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
