@@ -7,7 +7,7 @@
      Ride together: everyone opens the same address ending in ?ride=<name of the ride> and types their own name.
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
      A ride with a password: add &key=<password>, or type /ride <name> <password> in the chat. The first one in sets it
-     The public rides are in rides.json and under the Rides button. They have no admin: each starts by the clock, again and again
+     The public rides are in rides.json and under the Rides button, which opens by itself on an address without a ride. They have no admin: each starts by the clock, again and again
      Climb a mountain pass instead of the countryside: add scenery=mountain to the address -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
@@ -48,9 +48,11 @@
   #lines li { flex: none; overflow-wrap: anywhere; }
   #say { width: 100%; box-sizing: border-box; margin-top: 6px; pointer-events: auto; }
   #chat small { display: block; opacity: .75; }
-  #rides { max-height: 70vh; overflow: auto; border: 0; padding: 14px 18px; border-radius: 14px; background: rgb(15 23 42 / .9);
-           color: #fff; line-height: 1.7; font-variant-numeric: tabular-nums; }
-  #rides ol { margin: 0; padding: 0; list-style: none; }
+  #rides { width: min(1200px, 94vw); max-height: 84vh; box-sizing: border-box; overflow: auto; border: 0; padding: 22px 28px; border-radius: 14px;
+           background: rgb(15 23 42 / .9); color: #fff; line-height: 1.8; font-variant-numeric: tabular-nums; }
+  #rides strong { font-size: 24px; }
+  #rides small { display: block; opacity: .75; }
+  #rides ol { margin: 10px 0 0; padding: 0; list-style: none; columns: 22em; column-gap: 28px; white-space: nowrap; } /* as many columns as fit, each wide enough for a row */
   #rides a { color: inherit; font-weight: 600; }
 </style>
 <div id="hud"><dl>
@@ -82,7 +84,8 @@
   <input id="say" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
 <div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
   <button popovertarget="rides">Rides</button></div>
-<div id="rides" popover><strong>Public rides</strong><ol id="listed"></ol></div>
+<div id="rides" popover><strong>Public rides</strong>
+  <small>Pick one to join it, or type /ride and a name in the chat for a ride of your own. Esc rides alone.</small><ol id="listed"></ol></div>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -1170,7 +1173,7 @@ const address = (name, pass) => {
     for (const row of rows) {
       const [wait, , next] = clock(row.r.minutes, Date.now());
       row.next = next;
-      row.li.lastChild.data = ` · ${wait ? "starts in" : "under way, starts again in"} ${countdown(next)}`;
+      row.li.lastChild.data = ` · ${wait ? "starts in" : "riding, again in"} ${countdown(next)}`;
     }
   };
   $("rides").ontoggle = (e) => {
@@ -1179,6 +1182,7 @@ const address = (name, pass) => {
     $("listed").replaceChildren(...rows.sort((a, b) => a.next - b.next).map((row) => row.li)); // sorted when opened, so no row moves under a click
   };
   setInterval(() => $("rides").matches(":popover-open") && tick(), 1000);
+  if (!ride && RIDES.length) $("rides").showPopover(); // opened without a ride: the list is the first thing shown
 }
 // Spot k on the start grid as [s, lane]: three files on the right of the road, each spot SPOT m behind the one before,
 // so the route distance alone says which spot a rider is on and the admin's directory needs nothing more.
