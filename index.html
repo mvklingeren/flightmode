@@ -348,39 +348,49 @@ const lacquer = (parent, geometry, color) => {
   parent.add(m);
   return m;
 };
-// The shell is a ball, higher behind and drawn out there by `tail`. It reaches `cut` of the way round the ball at the
-// brow and RIM further at the nape, tucking in under its widest. Inside it is a dark liner, a little smaller, flaring
-// out to meet the rim: the shell has a thickness, and the vents are dark hollows in it.
+// The helmet is a ball, higher behind and drawn out there by `tail`. It reaches `cut` of the way round the ball at the
+// brow and RIM further at the nape, tucking in under its widest. Its foam is LINER of the ball inside and shows below
+// the lacquered shell, which stops at EDGE of the way down: a band of foam, and its flat underside at the rim.
 // A vent is [across, from, to, wide], a slot running fore and aft: across is how far to the side it lies (0 the middle,
 // 1 the right ear), from and to go over the shell (0.25 the brow, 0.5 the top, 0.75 the back), wide is its width in `across`.
-const RIM = 0.18, LINER = 0.94, BROW = 0.055, SHELL = 0.015; // SHELL: metres from the skin to the lacquer
+// It is a hole in the shell and a dark hollow in the foam's inside, so the foam shows as its wall.
+const RIM = 0.18, LINER = 0.92, EDGE = 0.94, BROW = 0.055, SHELL = 0.022; // SHELL: metres from the skin to the lacquer
 function shell(g, color, vents = [], cut = 0.52, tail = 0.12) {
-  const c = document.createElement("canvas"), x = c.getContext("2d");
-  Object.assign(c, { width: 512, height: 256 });
-  x.fillStyle = "#fff";
-  x.fillRect(0, 0, 512, 256);
-  x.globalCompositeOperation = "destination-out"; // vents are holes
-  for (const [across, from, to, wide] of vents) {
-    x.beginPath();
-    x.roundRect(from * 512, (1 + across - wide / 2) * 128, (to - from) * 512, wide * 128, 8);
-    x.fill();
-  }
-  const W = 48, geo = new THREE.SphereGeometry(1, W, 24, 0, Math.PI * 2, 0, 1), p = geo.attributes.position, uv = geo.attributes.uv; // only the grid of a cap is kept
-  for (let i = 0; i < p.count; i++) {
-    const a = uv.getX(i) * Math.PI * 2, down = (1 - uv.getY(i)) * Math.PI * (cut + RIM * (0.5 + 0.5 * Math.cos(a)) ** 4); // the rim stays over the ears and dips behind them
-    const x = -Math.cos(a) * Math.sin(down), y = Math.cos(down), z = Math.sin(a) * Math.sin(down), back = Math.max(0, -x);
-    p.setXYZ(i, x * (1 + tail * back * back), y * (1 + 0.1 * back), z);
-    uv.setXY(i, 0.5 - Math.atan2(x, y) / (Math.PI * 2), 0.5 + z / 2); // the map lies over the ball front to back, and across it
-  }
-  const liner = geo.clone().scale(LINER, LINER, LINER), q = liner.attributes.position;
-  for (let i = p.count - W - 1; i < p.count; i++) q.setXYZ(i, p.getX(i), p.getY(i), p.getZ(i)); // the rim
-  liner.computeVertexNormals();
-  geo.computeVertexNormals();
-  const n = geo.attributes.normal; // the grid's seam runs down the back: one normal for both of its sides, or the gloss shows a crease
-  for (let i = 0; i < n.count; i += W + 1) n.setXYZ(i, n.getX(i), n.getY(i), 0), n.setXYZ(i + W, n.getX(i), n.getY(i), 0);
-  const m = lacquer(g, geo, color);
-  Object.assign(m.material, { map: new THREE.CanvasTexture(c), alphaTest: 0.5 });
-  add(g, liner, 0x111827).material.side = THREE.DoubleSide;
+  const [x, f] = ["#fff", "#4b5563"].map((fill) => {
+    const ctx = Object.assign(document.createElement("canvas"), { width: 512, height: 256 }).getContext("2d");
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, 512, 256);
+    return ctx;
+  });
+  x.globalCompositeOperation = "destination-out";
+  f.fillStyle = "#111827";
+  for (const ctx of [x, f])
+    for (const [across, from, to, wide] of vents) {
+      ctx.beginPath();
+      ctx.roundRect(from * 512, (1 + across - wide / 2) * 128, (to - from) * 512, wide * 128, 8);
+      ctx.fill();
+    }
+  // A cap of the ball. `at` gives each row of its grid, from the crown, [how far from the middle, how far down to the rim].
+  const W = 48, H = 24, cap = (at) => {
+    const geo = new THREE.SphereGeometry(1, W, H, 0, Math.PI * 2, 0, 1), p = geo.attributes.position, uv = geo.attributes.uv; // only the grid is kept
+    for (let i = 0; i < p.count; i++) {
+      const a = uv.getX(i) * Math.PI * 2, [r, t] = at(Math.round((1 - uv.getY(i)) * H));
+      const down = t * Math.PI * (cut + RIM * (0.5 + 0.5 * Math.cos(a)) ** 4); // the rim stays over the ears and dips behind them
+      const x = -Math.cos(a) * Math.sin(down), y = Math.cos(down), z = Math.sin(a) * Math.sin(down), back = Math.max(0, -x);
+      p.setXYZ(i, r * x * (1 + tail * back * back), r * y * (1 + 0.1 * back), r * z);
+      uv.setXY(i, 0.5 - Math.atan2(x, y) / (Math.PI * 2), 0.5 + z / 2); // the map lies over the ball front to back, and across it
+    }
+    geo.computeVertexNormals();
+    const n = geo.attributes.normal; // the grid's seam runs down the back: one normal for both of its sides, or the gloss shows a crease
+    for (let i = 0; i < n.count; i += W + 1) n.setXYZ(i, n.getX(i), n.getY(i), 0), n.setXYZ(i + W, n.getX(i), n.getY(i), 0);
+    return geo;
+  };
+  const m = lacquer(g, cap((j) => [1, (j / H) * EDGE]), color);
+  Object.assign(m.material, { map: new THREE.CanvasTexture(x.canvas), alphaTest: 0.5 });
+  // The foam's rows: its inside down to the rim, then back up the outside to under the shell's edge.
+  const foam = add(g, cap((j) => (j < H - 2 ? [LINER, j / (H - 3)] : [0.995, 1 - (j - H + 2) * (1 - EDGE)])), 0xffffff);
+  Object.assign(foam.material, { map: new THREE.CanvasTexture(f.canvas), side: THREE.DoubleSide, roughness: 1 });
+  foam.material.map.colorSpace = THREE.SRGBColorSpace;
   g.userData.cut = cut;
 }
 // n vents side by side, `gap` apart across the shell.
