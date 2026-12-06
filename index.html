@@ -9,7 +9,8 @@
      A ride with a password: add &key=<password>, or type /ride <name> <password> in the chat. The first one in sets it
      The public rides are in rides.json and under the Rides button, which opens by itself on an address without a ride. They have no admin: each starts by the clock, again and again
      Climb a mountain pass instead of the countryside: add scenery=mountain to the address, or scenery=<a route in routes.json>
-     A ride is laps of one one-way road: the line stands again where each lap ends -->
+     A ride is laps of one one-way road: the line stands again where each lap ends
+     The road's surface changes along the ride; road=asphalt, worn, gravel or cobbles keeps one -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
   canvas { display: block; cursor: grab; }
@@ -29,19 +30,31 @@
   #hud dd small { font-size: 16px; opacity: .75; }
   #riders { position: fixed; top: 16px; right: 16px; margin: 0; padding: 10px 18px 10px 40px; border-radius: 14px;
             background: rgb(15 23 42 / .8); color: #fff; font-variant-numeric: tabular-nums; line-height: 1.6; }
-  #bar { position: fixed; bottom: 16px; left: 16px; display: flex; gap: 12px; align-items: center; color: #0f172a; }
+  #bar { position: fixed; inset: auto 16px 16px; display: flex; gap: 12px; align-items: stretch; color: #0f172a;
+         pointer-events: none; } /* as wide as the window, so + can sit at the right; a drag between the buttons still turns the view */
+  #bar button { pointer-events: auto; min-height: 44px; } /* one height for all, also when a label wraps in a narrow window */
+  #bar .pad { flex: none; width: 44px; padding: 0; font-size: 24px; line-height: 1; touch-action: manipulation; } /* no double-tap zoom on a fast shift */
+  #bar[data-side=split] #harder, #bar[data-side=right] .pad { order: 1; } /* after the other buttons, */
+  #bar[data-side=split] #harder, #bar[data-side=right] #easier { margin-left: auto; } /* at the right edge */
   button { font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: 10px;
            background: #0f172a; color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   select, input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 0; }
   input { width: 7em; }
-  #lid { width: auto; }
+  #lid, #pad { width: auto; }
   #settings small { opacity: .75; }
   #settings select, #settings input { padding: 3px 8px; border-radius: 7px; }
   #settings select, #name { box-sizing: border-box; width: 10em; } /* one width, so they line up */
   #lobby { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; width: max-content; max-width: 90vw;
            gap: 10px; padding: 14px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; font-size: 20px; text-align: center; }
-  #lobby[hidden], #count:empty { display: none; }
+  #lobby[hidden], #count:empty, #won:empty, #placed:empty { display: none; }
+  #won { font-size: 40px; font-weight: 700; color: #fde047; animation: pop .7s cubic-bezier(.2, 1.7, .4, 1); } /* it pops in each time the card shows it */
+  #won::before { content: "\1F3C6"; display: inline-block; margin-right: .3em; animation: bob .9s ease-in-out infinite alternate; }
+  @keyframes pop { from { transform: scale(.2); opacity: 0; } }
+  @keyframes bob { from { transform: translateY(3px) rotate(-10deg); } to { transform: translateY(-5px) rotate(10deg); } }
+  .confetti { position: fixed; top: -24px; width: 9px; height: 15px; pointer-events: none; animation: fall linear forwards; }
+  @keyframes fall { to { transform: translate(var(--drift), 105vh) rotate(var(--spin)); } }
+  @media (prefers-reduced-motion: reduce) { #won, #won::before { animation: none; } }
   #count { font-size: 128px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   #lobby button { background: #fff; color: #0f172a; }
   #chat { position: fixed; left: 16px; bottom: 88px; width: min(320px, 30vw); box-sizing: border-box; padding: 10px 14px;
@@ -79,9 +92,11 @@
   <label>Helmet <select id="style"></select></label>
   <label>Helmet color <select id="hue"></select></label>
   <small>In real life, always wear a helmet.</small>
+  <label>Show resistance buttons <input id="pad" type="checkbox" checked></label>
+  <label>Resistance buttons <select id="side"><option value="split">&minus; left, + right<option value="left">Both on the left<option value="right">Both on the right</select></label>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
-<div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
+<div id="lobby" hidden><strong id="won" role="status"></strong><span id="placed"></span><span id="count"></span><span id="wait" role="status"></span>
   <span id="starter" hidden><select id="lead" aria-label="Countdown"><option value="10">10 s<option value="20">20 s<option value="30">30 s
     <option value="60">60 s<option value="120">2 min<option value="180">3 min<option value="240">4 min<option value="300">5 min</select>
     <button id="start">Start countdown</button></span>
@@ -89,7 +104,8 @@
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
   <input id="say" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
-<div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
+<div id="bar"><button id="easier" class="pad" aria-label="Less resistance">&minus;</button><button id="harder" class="pad" aria-label="More resistance">+</button>
+  <button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
   <button popovertarget="rides">Rides</button></div>
 <div id="rides" popover><strong>Public rides</strong>
   <small>Pick one to join it, or type /ride and a name in the chat for a ride of your own. Esc rides alone.</small><ol id="listed"></ol></div>
@@ -841,8 +857,117 @@ ground.frustumCulled = false; // its bounds move every time it is laid
 world.add(ground);
 const GRID = [-200, -140, -90, -45, 0, 45, 90, 140, 200, 280, 380, 500, 650, 820, 1000]; // one for each column beyond 12 m
 const TONE = new THREE.Color(), GRASS = new THREE.Color(0x4d8a41), ROCK = new THREE.Color(0x8b8f86), SCRUB = new THREE.Color(0x8a8f55), SNOW = new THREE.Color(0xf1f4f8), HIGH = new THREE.Color();
+// The road's surface is drawn by the ground's shader from `road`, per vertex: metres right of the centre line, metres
+// along the road, and 1 on the tarmac. Every SECTION m of road has one of KINDS, the same for every rider; road=<kind>
+// in the address keeps one. Metres along are counted from the whole section nearest the rider, so they stay precise far
+// into a ride, and the noise repeats every SECTION m, so nothing moves when that section changes.
+const KINDS = ["asphalt", "worn", "gravel", "cobbles"], SECTION = 640, PIN = KINDS.indexOf(query.get("road"));
+const surface = (n) => (PIN >= 0 ? PIN : n < 1 ? 0 : [0, 0, 0, 1, 1, 2, 3][Math.floor(hash(n, 70) * 7)]); // the start is asphalt
+// The shader also draws kind 4, a red cycle path: off for now. Add "path" to KINDS and a 4 to the list above to bring it back.
+const KIND = { value: new Float32Array(32) }; // the kinds of the sections around the rider's: a mountain shows km of road
+console.assert(surface(0) === Math.max(PIN, 0) && KINDS.every((_, k) => PIN >= 0 || [...Array(80)].some((_, n) => surface(n) === k)), "surface self-check");
+ground.geometry.setAttribute("road", new THREE.Float32BufferAttribute(ROWS.length * COLS.length * 3, 3));
+ground.material.onBeforeCompile = (shader) => {
+  const rgb = (hex) => `vec3(${TONE.set(hex).toArray().map((n) => n.toFixed(3))})`;
+  shader.uniforms.uKind = KIND;
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nattribute vec3 road;\nvarying vec3 vRoad;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRoad = road;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", `#include <common>
+      #define HALF ${HALF.toFixed(1)}
+      #define SECTION ${SECTION.toFixed(1)}
+      uniform float uKind[32];
+      varying vec3 vRoad;
+      float rh(vec2 p) { // the page's hash: 0..1 from two whole numbers
+        uvec2 q = uvec2(ivec2(p));
+        uint h = (q.x * 0x9e3779b1u) ^ ((q.y + 0x632be5abu) * 0x85ebca6bu);
+        h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+        h = (h ^ (h >> 12)) * 0x297a2d39u;
+        return float((h ^ (h >> 15)) >> 8) / 16777216.0;
+      }
+      float vn(vec2 p, float n) { // noise 0..1, n cells a metre, repeating every SECTION m along the road: SECTION * n must be whole
+        p *= n;
+        vec2 i = floor(p), f = fract(p);
+        f *= f * (3.0 - 2.0 * f);
+        i.y = mod(i.y, SECTION * n);
+        float j = mod(i.y + 1.0, SECTION * n);
+        return mix(mix(rh(i), rh(i + vec2(1.0, 0.0)), f.x), mix(rh(vec2(i.x, j)), rh(vec2(i.x + 1.0, j)), f.x), f.y);
+      }
+      // 1 while a pixel is smaller than size m: detail finer than a pixel fades out, where it would shimmer
+      float seen(float px, float size) { return 1.0 - smoothstep(0.5, 2.0, px / size); }
+      // A line w wide at d from its middle, on pixels px wide
+      float stripe(float d, float w, float px) { return clamp((0.5 * w - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, w / px); }`)
+    .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+      vec2 rp = vRoad.xy, px = max(fwidth(rp), 1e-4);
+      float lift = 0.0; // the surface's height, m: its slope tilts the normal
+      if (vRoad.z > 0.5) {
+        float far = max(px.x, px.y), edge = HALF - abs(rp.x), big = vn(rp, 0.25);
+        int kind = int(uKind[int(clamp(floor((rp.y + 0.6 * vn(rp, 1.0)) / SECTION) + 16.0, 0.0, 31.0))]); // a ragged join
+        float grain = (vn(rp, 64.0) - 0.5) * seen(far, 0.016) + (vn(rp, 16.0) - 0.5) * seen(far, 0.06); // the stones in it
+        float blot = big + 0.5 * vn(rp, 2.0) * seen(far, 0.5) - 0.75; // lighter and darker stretches
+        float track = exp(-pow((abs(abs(rp.x) - 0.5 * HALF) - 0.75) / 0.3, 2.0)); // where wheels run: two tracks a lane
+        float mid = ${MOUNTAIN ? "0.0" : "stripe(rp.x, 0.14, px.x) * stripe(fract(rp.y / 5.0) - 0.5, 0.4, px.y / 5.0)"}; // dashes, 2 m in every 5: a mountain road has no centre line
+        float side = stripe(edge - 0.3, 0.12, px.x), paint = 0.0, rough = 0.95;
+        vec3 col;
+        if (kind == 0 || kind == 4) { // fresh asphalt, or a red cycle path with broken edge lines
+          col = (kind == 4 ? ${rgb(0xa04a3c)} : ${rgb(0x3f4248)}) * (1.0 + 0.55 * grain + 0.12 * blot - 0.08 * track);
+          rough = 0.9 - 0.18 * track;
+          lift = 0.003 * grain;
+          paint = kind == 4 ? side * stripe(fract(rp.y / 4.0) - 0.5, 0.25, px.y / 4.0) : max(side, mid);
+        } else if (kind == 1) { // old asphalt: bleached, cracked, sealed with tar and patched
+          col = ${rgb(0x7d7b76)} * (1.0 + 0.5 * grain + 0.35 * blot - 0.06 * track);
+          vec2 size = vec2(1.75, 8.0), c = floor(rp / size), f = fract(rp / size);
+          float r = rh(vec2(c.x, mod(c.y, SECTION / size.y)));
+          vec2 m = min(f - vec2(0.08, 0.1), vec2(0.92, 0.25 + 0.65 * fract(r * 37.0)) - f) * size;
+          float inside = r > 0.87 ? min(m.x, m.y) : -1.0; // metres inside a patch
+          col = mix(col, ${rgb(0x45484d)} * (1.0 + 0.55 * grain), smoothstep(0.0, px.x, inside));
+          float crack = (1.0 - smoothstep(0.004, 0.009 + 0.4 * far, abs(vn(rp + 0.4 * vn(rp, 2.0), 0.5) - 0.5))) * smoothstep(0.35, 0.55, big) * seen(far, 0.2);
+          float tar = max(crack, stripe(inside, 0.05, far));
+          col = mix(col, ${rgb(0x1d1e21)}, tar);
+          rough = mix(0.95, 0.45, tar);
+          lift = 0.004 * grain - 0.004 * tar;
+          paint = (0.2 + 0.5 * vn(rp, 3.0)) * max(side, mid) * (1.0 - step(0.0, inside)); // worn thin, and gone under a patch
+        } else if (kind == 2) { // gravel: packed pale where wheels run, loose stones between, grass creeping in
+          float stone = vn(rp, 32.0), fine = seen(far, 0.03), loose = 1.0 - 0.7 * track;
+          col = ${rgb(0xc7b594)} * (1.0 + 0.4 * grain + 0.3 * blot + 0.1 * track);
+          col = mix(col, ${rgb(0x6f6553)}, smoothstep(0.7, 0.78, stone) * fine * loose);
+          col = mix(col, ${rgb(0xe9e2d0)}, (1.0 - smoothstep(0.2, 0.27, stone)) * fine * 0.7);
+          float grass = 1.0 - smoothstep(0.05, 0.7, edge + 1.3 * (vn(rp, 1.0) - 0.5) + 0.3 * (vn(rp, 8.0) - 0.5));
+          col = mix(col, ${rgb(0x5f9f48)} * (0.75 + 0.5 * vn(rp, 8.0)), grass);
+          lift = (0.012 * (stone - 0.5) * fine + 0.004 * grain) * loose;
+          rough = 1.0;
+        } else { // cobbles (kasseien): dark granite setts in courses 12.5 cm deep across the road, nearly square, with the odd red one
+          float y = rp.y * 8.0 + 0.12 * (vn(rp, 2.0) - 0.5), row = mod(floor(y), SECTION * 8.0); // the courses wander a little
+          float u = rp.x * 8.0 + 7.0 * rh(vec2(row, 3.0)), i = floor(u), each = seen(far, 0.035), rad = 0.012;
+          #define JOINT(n) ((n) + 0.25 * (rh(vec2(n, row)) - 0.5)) // where sett n starts: they are 9 to 16 cm wide
+          float a = JOINT(i), b = JOINT(i + 1.0);
+          if (u < a) { b = a; i -= 1.0; a = JOINT(i); } else if (u > b) { a = b; i += 1.0; b = JOINT(i + 1.0); }
+          float r = rh(vec2(i * 3.0 + 1.0, row + 7777.0));
+          vec2 at = vec2(0.125 * (u - 0.5 * (a + b)), 0.125 * (fract(y) - 0.5)); // this spot from the sett's middle, m
+          vec2 d = abs(at) - vec2(0.0625 * (b - a), 0.0625) + rad + 0.003 + 0.004 * vn(rp, 6.0); // joints about 1 cm wide
+          float deep = rad - length(max(d, 0.0)) - min(max(d.x, d.y), 0.0) + 0.005 * (vn(rp, 24.0) - 0.5); // m inside its chipped, rounded edge
+          float t = clamp(deep / rad, 0.0, 1.0), dome = t * (2.0 - t);
+          vec3 c0 = ${rgb(0x74767a)}, c1 = ${rgb(0x5d636b)}, c2 = ${rgb(0x4b4d52)};
+          vec3 sett = fract(r * 41.0) < 0.06 ? ${rgb(0x80625a)} : r < 0.45 ? c0 : r < 0.75 ? c1 : c2;
+          sett *= (1.0 + 0.35 * (fract(r * 17.0) - 0.5)) * (0.85 + 0.2 * dome) * (1.0 + 0.2 * (vn(rp, 12.0) - 0.5));
+          col = mix((0.45 * c0 + 0.3 * c1 + 0.25 * c2) * 0.85, mix(${rgb(0x3d382b)}, sett, smoothstep(0.0, 0.2, t)), each) * (1.0 + 0.65 * grain + 0.15 * blot);
+          rough = mix(0.8, mix(1.0, 0.7, dome), each);
+          lift = each * dome * (0.008 + 0.004 * (fract(r * 29.0) - 0.5)); // some sit a little lower
+        }
+        if (kind == 1 || kind == 3) col = mix(col, ${rgb(0x7a6a4f)}, 0.85 * (1.0 - smoothstep(0.0, 0.35, edge + 0.5 * (vn(rp, 1.5) - 0.5)))); // dirt over a crumbling edge
+        diffuseColor.rgb = mix(col, ${rgb(0xeeeee6)} * (1.0 + 0.3 * grain), paint);
+        roughnessFactor = mix(rough, 0.6, paint);
+        lift *= smoothstep(0.0, 0.15, edge);
+      }
+      vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition), r1 = cross(sy, normal), r2 = cross(normal, sx);
+      float det = dot(sx, r1);
+      normal = normalize((abs(det) + 1e-12) * normal - sign(det) * (dFdx(lift) * r1 + dFdy(lift) * r2));`);
+};
 function lay(row) {
-  const at = ground.geometry.attributes.position, tone = ground.geometry.attributes.color;
+  const at = ground.geometry.attributes.position, tone = ground.geometry.attributes.color, road = ground.geometry.attributes.road;
+  const base = Math.round(dist(row * CELL) / SECTION) * SECTION;
+  KIND.value.forEach((_, i) => (KIND.value[i] = surface(base / SECTION + i - 16)));
   ground.position.z = -row * CELL; // rows are stored relative to this, so they stay precise far into a ride
   ROWS.forEach(([d, step], r) => {
     const s = Math.round((row * CELL - d) / step) * step, mid = roadX(s);
@@ -853,6 +978,7 @@ function lay(row) {
       // for the road: measured from a road that crosses the rows at a slant they would not line up, and the slope would pleat.
       const x = MOUNTAIN && k > 4 ? Math.sign(o) * Math.max(GRID[k - 5], Math.sign(o) * mid + 12.5 * wide) : mid + o * wide, y = land(x, s);
       at.setXYZ(i, x, y, row * CELL - s);
+      if (!k) road.setXYZ(i, o, dist(s + (o * roadDX(s)) / wide) - base, 1); // a spot beside the centre line at s is level with the road o * sin(heading) further on
       if (!k) TONE.set(0x475569); // tarmac
       else if (k < 3) TONE.set(0x5f9f48); // verge
       else if (MOUNTAIN ? Math.abs(x) < 210 : k < 13) TONE.set(wood(s, o) ? 0x3f7a35 : CROPS[crop(s, o, k > 8)]); // woodland floor, or the near or far field
@@ -866,7 +992,7 @@ function lay(row) {
       tone.setXYZ(i, TONE.r, TONE.g, TONE.b);
     });
   });
-  at.needsUpdate = tone.needsUpdate = true;
+  at.needsUpdate = tone.needsUpdate = road.needsUpdate = true;
   ground.geometry.computeVertexNormals();
 }
 lay(37);
@@ -930,7 +1056,6 @@ const rod = (w, h) => new THREE.BoxGeometry(w, h, 1).translate(0, 0, -0.5); // 1
 const cone = (r, h, y) => new THREE.ConeGeometry(r, h, 7).translate(0, y + h / 2, 0);
 const blob = (r, x, y, z) => new THREE.IcosahedronGeometry(r, 1).translate(x, y, z);
 
-scatter(paint(0xf8fafc, rod(0.14, 0.01)), 5, 1, (g) => !MOUNTAIN && { s: g * 5 - 1, off: 0, lift: 0.02, aim: [g * 5 + 1, 0, 0.02] }); // lane dashes: a mountain road has no centre line
 scatter(paint(0x4f9df0, rod(4, 0.02)), 8, 1, (g) => { // the creek, in 8 m lengths
   const s = g * 8, w = creek(s), off = Math.sign(w) * CREEK;
   return w * creek(s + 8) > 0 && { s, off, lift: 0.08, scale: Math.abs(w), aim: [s + 8, off, 0.08], water: true };
@@ -1231,6 +1356,19 @@ feeling.value = named(MOODS, localStorage.kickrMood, "Neutral");
   rider.mood = localStorage.kickrMood = feeling.value;
   e?.target.blur();
 })();
+const pad = $("pad"), side = $("side"); // − and + on the screen, for a trainer without a Click; kept for the next ride
+pad.checked = localStorage.kickrPads !== "off";
+side.value = ["left", "right"].includes(localStorage.kickrPadSide) ? localStorage.kickrPadSide : "split";
+(pad.onchange = side.onchange = (e) => {
+  localStorage.kickrPads = pad.checked ? "on" : "off";
+  localStorage.kickrPadSide = $("bar").dataset.side = side.value;
+  $("easier").hidden = $("harder").hidden = !pad.checked;
+  e?.target.blur();
+})();
+$("easier").onclick = $("harder").onclick = (e) => {
+  shift(e.target.id === "harder" ? 1 : -1);
+  e.target.blur(); // or Space would shift again
+};
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
 const keys = new Set();
 addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
@@ -1393,7 +1531,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.25-alpha"; // bump with every change to main
+const VERSION = "0.28-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1630,6 +1768,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   });
   const list = $("riders"); // Tab shows or hides who is in the ride
   let was; // waiting, when last looked: the list opens by itself at the start and closes when the ride begins
+  let front, myself; // the front rider of the ride so far, and this rider's metres and place in it
   addEventListener("keydown", (e) => {
     if (e.code !== "Tab") return;
     e.preventDefault(); // or Tab would walk the buttons instead
@@ -1648,11 +1787,30 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
       : boss ? `Waiting for the admin to start. ${n} at the start.` : `Joining ride ${ride}...`;
     $("starter").hidden = !mine || counting || !!listed; // in a listed ride the admin only keeps the directory
     $("override").hidden = !mine || !counting;
-    if (was !== waiting) list.hidden = !(was = waiting);
-    if (list.hidden) return;
     // Front rider first; the gap is metres of road ahead of (+) or behind (-) this rider.
     const rows = [{ name: me.value, p: gone, kmh: waiting ? 0 : live.speed, self: true },
       ...[...others.values()].map((o) => ({ name: o.name, p: o.p, kmh: Math.abs(o.v) * stretch(o.s) * 3.6 }))].sort((a, b) => b.p - a.p);
+    // A listed ride is over: who won it, shown over the countdown to the next one. The front rider is kept while riding,
+    // the furthest so far, since at the finish each page puts its own rider back to 0, one with a fast clock a little early.
+    // shortcut: the front rider of those this page hears, so in a ride of more than about 17 the winner may be out of sight; ask the admin for the front rider if rides get that big
+    if (!waiting) {
+      myself = { p: gone, place };
+      if (!(front?.p > rows[0].p)) front = rows[0];
+    } else if (was === false && front) {
+      const km = (p) => `${(p / 1000).toFixed(1)} km`;
+      $("won").textContent = `${front.self ? "You" : front.name || "Rider"} won · ${km(front.p)}`;
+      $("placed").textContent = front.self ? "" : `You: place ${Math.max(2, myself.place)} of ${Math.max(2, n)} · ${km(myself.p)}`; // someone else won, so second at best
+      front = null;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) for (let i = 0; i < 150; i++) { // confetti, for 8 s
+        const bit = document.createElement("i"), r = Math.random;
+        bit.className = "confetti";
+        bit.style.cssText = `left: ${r() * 100}vw; background: hsl(${r() * 360} 90% 60%); --drift: ${r() * 30 - 15}vw; --spin: ${r() * 1800 - 900}deg; animation-duration: ${2.5 + r() * 2.5}s; animation-delay: ${r() * 3}s`;
+        bit.onanimationend = () => bit.remove();
+        document.body.append(bit);
+      }
+    }
+    if (was !== waiting) list.hidden = !(was = waiting);
+    if (list.hidden) return;
     list.start = Math.max(1, place - rows.findIndex((row) => row.self)); // numbered by place in the whole ride, not just the riders shown
     list.replaceChildren(...rows.map(({ name, p, kmh, self }) => {
       const li = document.createElement("li"), gap = Math.round(p - gone);
