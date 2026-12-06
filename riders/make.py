@@ -8,6 +8,7 @@ from bl_ext.blender_org.mpfb.services.targetservice import TargetService
 from bl_ext.blender_org.mpfb.services.clothesservice import ClothesService
 from bl_ext.blender_org.mpfb.services.locationservice import LocationService
 from bl_ext.blender_org.mpfb.services.assetservice import AssetService
+from mathutils.bvhtree import BVHTree
 
 OUT = sys.argv[-1]
 RACE = {"caucasian": (0.9, 0.05, 0.05), "african": (0.05, 0.9, 0.05), "asian": (0.05, 0.05, 0.9)}
@@ -17,9 +18,12 @@ SOFT = [("head-oval", 0.4), ("head-age-decr", 0.2), ("l-cheek-volume-incr", 0.3)
         ("l-eye-bag-decr", 0.5), ("r-eye-bag-decr", 0.5), ("nose-scale-horiz-decr", 0.25), ("nose-flaring-decr", 0.4),
         ("nose-point-width-decr", 0.3), ("nose-hump-decr", 0.3), ("mouth-scale-horiz-incr", 0.2),
         ("mouth-upperlip-volume-incr", 0.2), ("mouth-lowerlip-volume-incr", 0.3), ("mouth-angles-up", 0.2)]
+# What a sports bra does to the breasts: lifts them, rounds them, holds them together and hides the nipples
+BRA = [("nipple-point-decr", 1), ("nipple-size-decr", 1), ("breast-point-decr", 1), ("breast-dist-decr", 0.5), ("breast-volume-vert-up", 0.5)]
 # name: gender (0 female, 1 male), race, skin, hair (or a tuple of styles the page lets the rider pick from, the first
 # worn by default), eyebrows, weight (0.5 is average, riders are slim), and optionally: bust (cup size, firmness),
-# blonde hair, and face targets that move the face away from the one its race and age give
+# blonde hair, face targets that move the face away from the one its race and age give, and bra: False rides without
+# the sports bra every woman wears by default
 STYLES = ("bob01", "bob02", "long01")  # MakeHuman's other long-haired styles
 RIDERS = {
     "m1": (1.0, "caucasian", "young_caucasian_male", "short02", "eyebrow001", 0.3),
@@ -49,8 +53,9 @@ FACES = {
 }
 
 
-def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blonde=False, face=()):
+def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blonde=False, face=(), bra=True):
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bra = bra and gender < 0.5
     c, a, s = RACE[race]
     hairs = (hair,) if isinstance(hair, str) else hair
     info = {
@@ -58,7 +63,7 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
                       "cupsize": bust[0], "firmness": bust[1], "race": {"caucasian": c, "african": a, "asian": s}},
         "rig": "game_engine", "eyes": "low-poly.mhclo", "eyebrows": brows + ".mhclo", "eyelashes": "eyelashes02.mhclo",
         "hair": hairs[0] + ".mhclo", "tongue": "", "teeth": "", "proxy": "", "clothes": ["shoes05.mhclo"],
-        "targets": [{"target": t, "value": v} for t, v in face],
+        "targets": [{"target": t, "value": v} for t, v in (*face, *(BRA if bra else ()))],
         "skin_mhmat": skin + ".mhmat", "skin_material_type": "GAMEENGINE", "eyes_material_type": "MAKESKIN",
         "clothes_material_type": "GAMEENGINE", "skin_material_settings": {}, "eyes_material_settings": {},
         "expressions": [], "name": name,
@@ -73,6 +78,8 @@ def build(name, gender, race, skin, hair, brows, weight, bust=(0.45, 0.6), blond
         if o.data.shape_keys:
             bpy.context.view_layer.objects.active = o
             bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
+    if bra:
+        sports_bra(body)
     faces(body, race, [o for o in body.parent.children if o.name.endswith(("eyelashes02", brows))])
     cycling_shoes(body, (0.92, 0.92, 0.92) if gender < 0.5 else (0.02, 0.02, 0.02))
     if blonde:  # pale gold hair, light brown brows and blue eyes
@@ -195,6 +202,47 @@ def mark_sides(hair):
         side[ids] = numpy.stack([t * wide if edge(t) else numpy.ones_like(t), (1 - t) * wide if edge(1 - t) else numpy.ones_like(t)], 1)
     bm.free()
     hair.data.attributes.new("_SIDE", "FLOAT2", "CORNER").data.foreach_set("vector", side.ravel())
+
+
+# A sports bra under the jersey, which is drawn on the skin, so the skin takes the shape the bra gives: BRA's targets
+# shape the breasts, then the cloth is stretched straight over the hollows between and under them: each front chest
+# vertex moves forward onto the front of the chest's convex hull, the skin is spread out evenly over it again, and a
+# little smoothing rounds off its edges. The chest is the front of the trunk from the bottom of the ribs to the
+# collarbones; -y is forward.
+def sports_bra(body, relax=60, smooth=10):
+    rig = body.parent
+    bone = lambda name: body.matrix_world.inverted() @ rig.matrix_world @ rig.data.bones[name].head_local
+    low, high, side = bone("spine_03").z, bone("clavicle_l").z, bone("upperarm_l").x
+    co = coords(body).reshape(-1, 3)
+    skin = body.vertex_groups["body"].index
+    chest = numpy.array([any(g.group == skin for g in v.groups) for v in body.data.vertices])
+    chest &= (co[:, 2] > low) & (co[:, 2] < high) & (abs(co[:, 0]) < side) & (co[:, 1] < -0.02)
+    bm = bmesh.new()
+    for p in co[chest]:
+        bm.verts.new(p)
+    bmesh.ops.convex_hull(bm, input=bm.verts)
+    bm.normal_update()
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.normal.y > -0.2], context="FACES_ONLY")  # its back, top and bottom
+    hull = BVHTree.FromBMesh(bm)
+    bm.free()
+    ids = numpy.flatnonzero(chest)
+    for _ in range(5):  # straight forward onto it, as far forward as its nearest point, over and over
+        for i in ids:
+            co[i, 1] = min(co[i, 1], hull.find_nearest(co[i])[0].y)
+    edges = numpy.empty(len(body.data.edges) * 2, numpy.int32)
+    body.data.edges.foreach_get("vertices", edges)
+    a, b = edges.reshape(-1, 2).T
+    count = numpy.maximum(numpy.bincount(numpy.r_[a, b], minlength=len(co)), 1)[:, None]
+    toward = lambda: (numpy.stack([numpy.bincount(a, co[b, k], len(co)) + numpy.bincount(b, co[a, k], len(co)) for k in range(3)], 1) / count - co)[chest]
+    for _ in range(relax):  # the hollows' walls came out squeezed into thin strips: spread the skin out over the hull again
+        co[chest] += 0.5 * toward()
+        for i in ids:
+            co[i] = hull.find_nearest(co[i])[0]
+    for _ in range(smooth):  # round off the hull's edges, with Taubin's smoothing: in and back out, so the chest doesn't shrink
+        co[chest] += 0.5 * toward()
+        co[chest] -= 0.53 * toward()
+    body.data.vertices.foreach_set("co", co.ravel())
+    body.data.update()
 
 
 def plain(name, rgb):
