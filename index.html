@@ -29,8 +29,8 @@
   #hud dt { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
   #hud dd { margin: 0; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
   #hud dd small { font-size: 16px; opacity: .75; }
-  #riders { position: fixed; top: 16px; right: 16px; margin: 0; padding: 10px 18px 10px 40px; border-radius: 14px;
-            background: rgb(15 23 42 / .8); color: #fff; font-variant-numeric: tabular-nums; line-height: 1.6; }
+  #riders { position: fixed; top: 16px; right: 16px; max-height: calc(100vh - 108px); overflow-y: auto; margin: 0; padding: 0 18px 0 40px;
+            color: #fff; text-shadow: 0 1px 2px #000, 0 0 4px #000; font-variant-numeric: tabular-nums; line-height: 1.6; } /* no card, so the road shows; it scrolls above the buttons */
   #bar { position: fixed; inset: auto 16px 16px; display: flex; gap: 12px; align-items: stretch; color: #0f172a;
          pointer-events: none; } /* as wide as the window, so + can sit at the right; a drag between the buttons still turns the view */
   #bar button { pointer-events: auto; min-height: 44px; } /* one height for all, also when a label wraps in a narrow window */
@@ -1669,7 +1669,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.34-alpha"; // bump with every change to main
+const VERSION = "0.35-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1679,7 +1679,7 @@ const show = (name, text) => {
   if (lines.children.length > 12) lines.firstChild.remove();
 };
 const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
-  ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"],
+  ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "hides or shows the riders in a ride"],
   ["/add 5", "adds test riders, until a trainer is connected"],
   ["/ride name", "joins that ride, or starts it; /ride name password for a ride with a password"],
   ["/turn", "user:password@host:port rides through that TURN server when riders do not link; /turn off forgets it"]];
@@ -1898,8 +1898,9 @@ if (ride) linked().then((join) => {
     theirs.delete(peerId);
     if (boss?.id === peerId) bossHeard = -1e9; // the admin left: no need to wait out the 5 s
   });
-  const list = $("riders"); // Tab shows or hides who is in the ride
-  let was; // waiting, when last looked: the list opens by itself at the start and closes when the ride begins
+  const list = $("riders"); // who is in the ride, shown from the start; Tab hides or shows it
+  list.hidden = false;
+  let was; // waiting, when last looked: true again means a ride has just ended
   let front, myself; // the front rider of the ride so far, and this rider's metres and place in it
   addEventListener("keydown", (e) => {
     if (e.code !== "Tab") return;
@@ -1915,7 +1916,7 @@ if (ride) linked().then((join) => {
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
     riding = n;
     $("room").textContent = `Ride ${ride}${key ? " (password)" : ""}: ${n} ${waiting ? "at the start" : "riding"}${
-      listed ? (waiting ? "" : ` · ${countdown(clock(listed.minutes, Date.now())[1])} to go`) : mine ? " · you are the admin" : ""} · Tab lists them`;
+      listed ? (waiting ? "" : ` · ${countdown(clock(listed.minutes, Date.now())[1])} to go`) : mine ? " · you are the admin" : ""} · Tab shows or hides them`;
     $("wait").textContent = listed ? `until a ride of ${listed.minutes} min starts by itself. ${n} at the start.` : counting ? "until the start" : mine ? `You are the admin: start the countdown when everyone is here. ${n} at the start.`
       : boss ? `Waiting for the admin to start. ${n} at the start.` : `Joining ride ${ride}...`;
     $("starter").hidden = !mine || counting || !!listed; // in a listed ride the admin only keeps the directory
@@ -1942,7 +1943,7 @@ if (ride) linked().then((join) => {
         document.body.append(bit);
       }
     }
-    if (was !== waiting) list.hidden = !(was = waiting);
+    was = waiting;
     if (list.hidden) return;
     list.start = Math.max(1, place - rows.findIndex((row) => row.self)); // numbered by place in the whole ride, not just the riders shown
     list.replaceChildren(...rows.map(({ name, p, kmh, self }) => {
