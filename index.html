@@ -416,8 +416,9 @@ const HELMETS = { // each builds its helmet in g, lacquered in `color`
   Urban: (g, color) => (shell(g, color, [...row(3, 0.3, 0.34, 0.41, 0.07), ...row(3, 0.3, 0.6, 0.67, 0.07)], 0.53, 0.04), peak(g, color, 0.35)),
   Race: (g, color) => shell(g, color, [...row(3, 0.42, 0.28, 0.47, 0.22), ...row(3, 0.42, 0.53, 0.76, 0.22), ...row(2, 1.6, 0.4, 0.6, 0.12)]),
 };
-// A rider's hair with the part a helmet covers left out, as pressed flat under it. `lid` holds the uniforms: lidFrame
-// takes the hair to the helmet's own unit ball, lidCut is the helmet's `cut`, 0 for no helmet.
+// A rider's hair with the part a helmet covers left out, as pressed flat under it; a braid or tail hanging out behind,
+// clear of the shell and low on it, stays. `lid` holds the uniforms: lidFrame takes the hair to the helmet's own
+// unit ball, lidCut is the helmet's `cut`, 0 for no helmet.
 function capped(hair, lid) {
   const m = hair.clone();
   m.userData.kit = lid; // freed with the kitted skin
@@ -430,7 +431,8 @@ function capped(hair, lid) {
       .replace("#include <common>", "#include <common>\nuniform float lidCut;\nvarying vec3 vLid;")
       .replace("#include <map_fragment>", `#include <map_fragment>
         float behind = 0.5 - 0.5 * vLid.x / max(length(vLid.xz), 1e-4);
-        if (lidCut > 0.0 && acos(normalize(vLid).y) < PI * (lidCut + ${RIM} * pow(behind, 4.0))) discard;`);
+        bool clear = vLid.x < 0.0 && vLid.y < -0.2 && length(vLid) > 1.25;
+        if (lidCut > 0.0 && !clear && acos(normalize(vLid).y) < PI * (lidCut + ${RIM} * pow(behind, 4.0))) discard;`);
   };
   return m;
 }
