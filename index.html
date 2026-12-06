@@ -6,6 +6,8 @@
 <!-- Serve over localhost (Web Bluetooth needs a secure context): python3 -m http.server 8777
      Ride together: everyone opens the same address ending in ?ride=<name of the ride> and types their own name.
      The first one in is the admin: everyone waits at the start until the admin's countdown ends
+     A ride with a password: add &key=<password>, or type /ride <name> <password> in the chat. The first one in sets it
+     The public rides are in rides.json and under the Rides button. They have no admin: each starts by the clock, again and again
      Climb a mountain pass instead of the countryside: add scenery=mountain to the address -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f6cfd3; font: 16px system-ui, sans-serif; }
@@ -46,6 +48,10 @@
   #lines li { flex: none; overflow-wrap: anywhere; }
   #say { width: 100%; box-sizing: border-box; margin-top: 6px; pointer-events: auto; }
   #chat small { display: block; opacity: .75; }
+  #rides { max-height: 70vh; overflow: auto; border: 0; padding: 14px 18px; border-radius: 14px; background: rgb(15 23 42 / .9);
+           color: #fff; line-height: 1.7; font-variant-numeric: tabular-nums; }
+  #rides ol { margin: 0; padding: 0; list-style: none; }
+  #rides a { color: inherit; font-weight: 600; }
 </style>
 <div id="hud"><dl>
   <div><dt>Power</dt><dd id="power">0</dd></div>
@@ -74,7 +80,9 @@
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
   <input id="say" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
-<div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button></div>
+<div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
+  <button popovertarget="rides">Rides</button></div>
+<div id="rides" popover><strong>Public rides</strong><ol id="listed"></ol></div>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -89,7 +97,12 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
 
 const live = { power: 180, cadence: 85, speed: 30 }; // demo values until the trainer connects
-const query = new URLSearchParams(location.search), MOUNTAIN = query.get("scenery") === "mountain";
+const query = new URLSearchParams(location.search), ride = query.get("ride"), key = query.get("key"); // key: the ride's password, if it has one
+// The public rides, rides.json: [{ name, minutes, scenery }]. One of them joined without a password is `listed`: it has no
+// admin and runs by the clock (see clock), on the scenery the list gives it. With a password the name is a ride like any other.
+const RIDES = await fetch("rides.json").then((r) => r.json()).catch(() => []);
+const listed = !key && RIDES.find((r) => r.name === ride);
+const MOUNTAIN = (listed ? listed.scenery : query.get("scenery")) === "mountain";
 
 // FTMS Indoor Bike Data (0x2AD2): flag bits say which fields follow, in this order.
 function parseBikeData(dv) {
@@ -1111,7 +1124,6 @@ const usable = (servers) => { // would the browser take these ICE servers? They 
 };
 console.assert("rider:a:b@turn.example.org:3478".match(TURN).slice(1).join("|") === "rider|a:b|turn.example.org:3478" && !TURN.test("turn.example.org:3478"), "turn self-check");
 const others = new Map(); // peer id -> { rider, name, tag, s, lane, to, toLane, v, cadence, angle, heard }
-const ride = query.get("ride");
 // A game holds its riders at the start: waiting until this page's performance.now() reaches go, which the ride's admin sets.
 let waiting = !!ride, go;
 // What a countdown shows with `ms` to go: whole seconds, rounded up, so it reads 0:00 only once it is over.
@@ -1120,6 +1132,54 @@ const countdown = (ms) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 console.assert([300000, 60001, 10000, 9001, 1, -5].map(countdown).join() === "5:00,1:01,0:10,0:10,0:01,0:00", "countdown self-check");
+// A listed ride runs by the clock, the same on every page, so nobody starts it and nobody can hold it up: `min` minutes
+// of riding, then a wait at the start, 5 min after a ride of 30 min or more and 2 min after a shorter one, and again.
+// At time t (ms): [waiting at the start?, ms left of the wait or of the ride, ms until the next start].
+// shortcut: each page goes by its own computer's clock, so riders set off as far apart as those clocks are, mostly well under a second; take the time from the riders already there if that shows
+const clock = (min, t) => {
+  const gap = (min < 30 ? 2 : 5) * 60000, all = min * 60000 + gap, next = all - (t % all);
+  return next > gap ? [false, next - gap, next] : [true, next, next];
+};
+console.assert([clock(20, 0), clock(20, 1.2e6), clock(30, 1.8e6), clock(29, 1.74e6)].join("|")
+  === "false,1200000,1320000|true,120000,120000|true,300000,300000|true,120000,120000", "clock self-check");
+// How far along the route a rider of a listed ride can be at time t: nobody averages 90 km/h from the start, and 100 m
+// is left for clocks that differ. Every page holds every report to it, so it needs no admin and works with none there:
+// "I am at the end" three seconds in is not drawn and not counted. It cannot tell an invented 40 km/h from a real one.
+const reach = (min, t) => {
+  const [wait, left] = clock(min, t);
+  return 100 + (wait ? 0 : 25 * (min * 60 - left / 1000));
+};
+console.assert([0, 3000, 6e5, 1.2e6].map((t) => reach(20, t)).join() === "100,175,15100,100", "reach self-check");
+const far = (s) => listed && s > reach(listed.minutes, Date.now()); // is route distance s further than this ride's riders can be?
+// The address of a ride: this one's, with its other options kept, for that ride and password.
+const address = (name, pass) => {
+  const to = new URLSearchParams(location.search);
+  to.set("ride", name);
+  pass ? to.set("key", pass) : to.delete("key");
+  return `?${to}`;
+};
+{ // The Rides button's list: every public ride and when it starts, the next one to start first.
+  const rows = RIDES.map((r) => {
+    const li = document.createElement("li"), a = document.createElement("a");
+    a.textContent = r.name;
+    a.href = address(r.name);
+    li.append(a, "");
+    return { r, li };
+  });
+  const tick = () => {
+    for (const row of rows) {
+      const [wait, , next] = clock(row.r.minutes, Date.now());
+      row.next = next;
+      row.li.lastChild.data = ` · ${wait ? "starts in" : "under way, starts again in"} ${countdown(next)}`;
+    }
+  };
+  $("rides").ontoggle = (e) => {
+    if (e.newState !== "open") return;
+    tick();
+    $("listed").replaceChildren(...rows.sort((a, b) => a.next - b.next).map((row) => row.li)); // sorted when opened, so no row moves under a click
+  };
+  setInterval(() => $("rides").matches(":popover-open") && tick(), 1000);
+}
 // Spot k on the start grid as [s, lane]: three files on the right of the road, each spot SPOT m behind the one before,
 // so the route distance alone says which spot a rider is on and the admin's directory needs nothing more.
 const SPOT = 0.9, grid = (k) => [-k * SPOT, [1.7, 0.7, 2.7][k % 3]];
@@ -1195,7 +1255,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.16-alpha"; // bump with every change to main
+const VERSION = "0.17-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1207,9 +1267,13 @@ const show = (name, text) => {
 const HELP = [["A / D", "steer"], ["− / +", "shift a gear, like the Click"], ["W / S", "speed, until a trainer is connected"],
   ["Drag", "look around"], ["/", "chat: Enter sends, Esc leaves"], ["T", "hides or shows the chat"], ["Tab", "lists the riders in a ride"],
   ["/add 5", "adds test riders, until a trainer is connected"],
+  ["/ride name", "joins that ride, or starts it; /ride name password for a ride with a password"],
   ["/turn", "user:password@host:port rides through that TURN server when riders do not link; /turn off forgets it"]];
 show("Flightmode", `version ${VERSION} · type /help`);
 show("Flightmode", "decentralized online multiplayer cycling");
+// /ride <group> <password>: [, slash, group, password]. A group typed here is one word, what follows it is the password.
+const RIDE = /^(\/)?ride(?:\s+(\S+)(?:\s+(.+))?)?$/i;
+console.assert("/ride sunday".match(RIDE)[2] === "sunday" && "ride a b c".match(RIDE).slice(1).join("|") === "|a|b c" && !RIDE.test("rider up") && !RIDE.test("/rides"), "ride self-check");
 let send = () => {}; // a ride replaces this with passing the line on to the other riders
 const spoke = []; // when this rider sent a line
 const quit = () => {
@@ -1226,7 +1290,9 @@ field.onkeydown = (e) => {
   // /turn and what follows it, never a chat line, so a mistyped password is not sent to the ride. Without the "/" only what
   // looks like a server is taken, so "turn left here" is still said. Not tidied: a server line is longer than a chat line.
   const raw = field.value.trim(), server = /^\/turn\b|^turn(\s+off)?$|^turn\s+\S*@/i.test(raw) ? raw.replace(/^\/?turn\s*/i, "") : null;
-  const ms = text && !help && !add && server === null && pause(spoke, now);
+  // /ride is never a chat line either. In a ride the "/" is needed, so "ride on" is still said; solo there is nobody to say it to.
+  const group = RIDE.exec(text), join = (group?.[1] || !ride) && group;
+  const ms = text && !help && !add && !join && server === null && pause(spoke, now);
   if (ms) { // too many: the field says so, and gets the line back when it may go
     field.value = "wait...";
     field.readOnly = true;
@@ -1239,6 +1305,10 @@ field.onkeydown = (e) => {
     const n = Math.min(SHOWN, +(add[1] ?? 1));
     for (let i = 0; i < n; i++) addTest();
     show("Flightmode", `${n} test rider${n === 1 ? "" : "s"} added`);
+  } else if (join && !join[2]) show("Flightmode", ride ? `you are in ride ${ride}` : "/ride name joins a ride");
+  else if (join) {
+    // shortcut: joining loads the page again, and a trainer then needs a click to connect again; join the room in place if that hurts
+    location.search = address(join[2], join[3]);
   } else if (server !== null) {
     const was = localStorage.kickrTurn, m = server.match(TURN);
     if (/^off$/i.test(server)) localStorage.removeItem("kickrTurn");
@@ -1280,8 +1350,16 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   // Riders whose page has another route, or talks another way, get another room, so nobody is drawn on a road that is not there.
   const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB] : [BENDS, HILLS]), "start"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
   const relay = query.get("relay");
-  const room = joinRoom({ appId: "kickr-ride", password: ride, use: [scale()], identity: "none", // a new rider per tab, nothing stored
+  // The ride's password is part of the key its riders find each other with, so nobody without it can link up with them,
+  // whatever their page does. Nobody keeps it: the first one in sets it, and a ride of the same name without it is another ride.
+  const room = joinRoom({ appId: "kickr-ride", password: key ? `${ride} ${key}` : ride, use: [scale()], identity: "none", // a new rider per tab, nothing stored
     ...(relay && { relayConfig: { urls: [relay] } }), ...(turnConfig.length && { turnConfig }) }, `${ride}-${route}`);
+  let knocked = false; // said once, and only to a rider who is alone: the one kept out, or the first one in hearing a knock
+  room.onError((err) => {
+    if (err.code !== "decrypt-failed" || knocked || Object.keys(room.getPeers()).length) return;
+    knocked = true;
+    show("Flightmode", `someone in ride ${ride} has another password: /ride ${ride} password joins them`);
+  });
   const here = room.makeAction("here"), claim = room.makeAction("admin"), ask = room.makeAction("near", { kind: "request" });
   const since = Date.now(); // when this rider arrived: the admin is whoever arrived first
   let self = ""; // this page's peer id, only needed to settle two riders arriving in the same millisecond
@@ -1315,7 +1393,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   };
   claim.onMessage((m, { peerId }) => {
     if (!Number.isFinite(m?.since) || !Number.isFinite(m.now)) return;
-    const known = Number.isFinite(m.start), now = performance.now();
+    const known = !listed && Number.isFinite(m.start), now = performance.now(); // a listed ride starts by the clock, whatever a claim says
     // The game that is further on wins: an admin who has not heard of the start this page knows is not followed (this page
     // steps up instead), and one who knows a start this page does not is followed whoever arrived first. So a newcomer
     // who took itself for the admin while still connecting can never put a ride back at the start.
@@ -1331,7 +1409,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     waiting &&= !(now >= go); // someone joining a ride already under way is riding before the admin's first answer places them
   });
   ask.onRequest((m, { peerId }) => {
-    if (!mine || !Number.isFinite(m?.s) || !Number.isFinite(m?.v)) return {};
+    if (!mine || !Number.isFinite(m?.s) || !Number.isFinite(m?.v) || far(m.s)) return {};
     riders.set(peerId, { s: m.s, v: clamp(m.v, 0, 40), at: performance.now() });
     // A new admin first listens for one round, or its early answers would name too few riders.
     if (performance.now() - adminFrom < ASK + 500) return {};
@@ -1349,7 +1427,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     ({ place, total } = a);
     if (mine) return;
     if (waiting && Number.isInteger(a.spot) && a.spot >= 0 && a.spot < 1e4) [ridden, lane] = grid(a.spot);
-    else if (!waiting && !met && km < 0.2) { // someone who has only just set off joins the ride just behind its admin,
+    else if (!waiting && !met && km < 0.2 && !far(a.at)) { // someone who has only just set off joins the ride just behind its admin,
       ridden = a.at - 5 - Math.random() * 10; // each at their own spot, or riders arriving together would ride inside one another
       lane = 0.4 + Math.random() * (RIGHT_EDGE - 0.4);
     }
@@ -1371,7 +1449,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     } else if (boss) ask.request({ s: ridden, v: pace }, { target: boss.id, timeoutMs: ASK }).then(told, () => {});
   }, ASK);
   here.onMessage((m, { peerId }) => {
-    if (![m?.s, m?.lane, m?.v, m?.cadence].every(Number.isFinite)) return;
+    if (![m?.s, m?.lane, m?.v, m?.cadence].every(Number.isFinite) || far(m.s)) return; // not heard: 5 s of that and they are gone from this page
     let o = others.get(peerId);
     if (!o) {
       if (others.size >= SHOWN) { // the screen is full: only a rider clearly nearer than the furthest one shown takes its place
@@ -1419,10 +1497,11 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
-    $("room").textContent = `Ride ${ride}: ${n} ${waiting ? "at the start" : "riding"}${mine ? " · you are the admin" : ""} · Tab lists them`;
-    $("wait").textContent = counting ? "until the start" : mine ? `You are the admin: start the countdown when everyone is here. ${n} at the start.`
+    $("room").textContent = `Ride ${ride}${key ? " (password)" : ""}: ${n} ${waiting ? "at the start" : "riding"}${
+      listed ? (waiting ? "" : ` · ${countdown(clock(listed.minutes, Date.now())[1])} to go`) : mine ? " · you are the admin" : ""} · Tab lists them`;
+    $("wait").textContent = listed ? `until a ride of ${listed.minutes} min starts by itself. ${n} at the start.` : counting ? "until the start" : mine ? `You are the admin: start the countdown when everyone is here. ${n} at the start.`
       : boss ? `Waiting for the admin to start. ${n} at the start.` : `Joining ride ${ride}...`;
-    $("starter").hidden = !mine || counting;
+    $("starter").hidden = !mine || counting || !!listed; // in a listed ride the admin only keeps the directory
     $("override").hidden = !mine || !counting;
     if (was !== waiting) list.hidden = !(was = waiting);
     if (list.hidden) return;
@@ -1463,6 +1542,15 @@ const frame = (now) => {
   if (meter) { // a power meter sends only watts: the speed follows from them and the grade a KICKR rider would feel
     if (now - meter > 3000) live.power = live.cadence = 0; // it went quiet
     live.speed = 3.6 * roll(live.speed / 3.6, live.power, target(), dt);
+  }
+  if (listed) {
+    const [wait, left] = clock(listed.minutes, Date.now());
+    if (wait && !waiting) { // the ride is over: everyone is back at the start, where the spots are handed out again
+      show("Flightmode", `ride over after ${km.toFixed(1)} km, the next one starts by itself`);
+      ridden = km = 0;
+    }
+    waiting = wait;
+    go = now + left;
   }
   if (ride) {
     waiting &&= !(now >= go);

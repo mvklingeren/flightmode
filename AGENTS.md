@@ -4,7 +4,7 @@ Notes for AI agents working in this repo.
 
 ## What this is
 
-Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`).
+Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only other files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`) and `rides.json`, the public rides under the Rides button: `name`, `minutes`, and `scenery` for the mountain. A listed ride has no admin: every page starts and restarts it by the clock (`clock()`), so only a commit to `rides.json` changes one.
 
 ## Riders
 
@@ -48,6 +48,6 @@ python3 -m http.server 8777
 
 Then open http://localhost:8777/ in Chrome or Edge. Web Bluetooth needs https or localhost, so opening the file directly will not connect a trainer.
 
-- Address options: `?ride=<id>` joins a game, `name=<name>` sets the rider's name, `scenery=mountain` picks the mountain pass, `turn=<user>:<password>@turn.example.org:3478` adds a TURN server for riders whose routers allow no direct link, `ice=https://turn.example.org/servers` fetches a JSON list of such servers, `#generic` picks the generic bike (the aero bike is the default).
+- Address options: `?ride=<id>` joins a game, `key=<password>` is that game's password, `name=<name>` sets the rider's name, `scenery=mountain` picks the mountain pass, `turn=<user>:<password>@turn.example.org:3478` adds a TURN server for riders whose routers allow no direct link, `ice=https://turn.example.org/servers` fetches a JSON list of such servers, `#generic` picks the generic bike (the aero bike is the default).
 - The page checks itself with `console.assert`; a failed check prints to the browser console.
 - `VERSION` in `index.html` is the first line in the chat. Bump it with every change to `main`.
