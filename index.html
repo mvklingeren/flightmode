@@ -29,13 +29,18 @@
   #hud dd small { font-size: 16px; opacity: .75; }
   #riders { position: fixed; top: 16px; right: 16px; margin: 0; padding: 10px 18px 10px 40px; border-radius: 14px;
             background: rgb(15 23 42 / .8); color: #fff; font-variant-numeric: tabular-nums; line-height: 1.6; }
-  #bar { position: fixed; bottom: 16px; left: 16px; display: flex; gap: 12px; align-items: center; color: #0f172a; }
+  #bar { position: fixed; inset: auto 16px 16px; display: flex; gap: 12px; align-items: stretch; color: #0f172a;
+         pointer-events: none; } /* as wide as the window, so + can sit at the right; a drag between the buttons still turns the view */
+  #bar button { pointer-events: auto; min-height: 44px; } /* one height for all, also when a label wraps in a narrow window */
+  #bar .pad { flex: none; width: 44px; padding: 0; font-size: 24px; line-height: 1; touch-action: manipulation; } /* no double-tap zoom on a fast shift */
+  #bar[data-side=split] #harder, #bar[data-side=right] .pad { order: 1; } /* after the other buttons, */
+  #bar[data-side=split] #harder, #bar[data-side=right] #easier { margin-left: auto; } /* at the right edge */
   button { font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: 10px;
            background: #0f172a; color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   select, input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 0; }
   input { width: 7em; }
-  #lid { width: auto; }
+  #lid, #pad { width: auto; }
   #settings small { opacity: .75; }
   #settings select, #settings input { padding: 3px 8px; border-radius: 7px; }
   #settings select, #name { box-sizing: border-box; width: 10em; } /* one width, so they line up */
@@ -86,6 +91,8 @@
   <label>Helmet <select id="style"></select></label>
   <label>Helmet color <select id="hue"></select></label>
   <small>In real life, always wear a helmet.</small>
+  <label>Show resistance buttons <input id="pad" type="checkbox" checked></label>
+  <label>Resistance buttons <select id="side"><option value="split">&minus; left, + right<option value="left">Both on the left<option value="right">Both on the right</select></label>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
 <div id="lobby" hidden><strong id="won" role="status"></strong><span id="placed"></span><span id="count"></span><span id="wait" role="status"></span>
@@ -96,7 +103,8 @@
 <div id="chat"><ol id="lines" aria-live="polite"></ol>
   <small id="status" role="status">Demo ride</small><small id="room"></small>
   <input id="say" placeholder="Enter sends · Esc leaves" aria-label="Chat message"></div>
-<div id="bar"><button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
+<div id="bar"><button id="easier" class="pad" aria-label="Less resistance">&minus;</button><button id="harder" class="pad" aria-label="More resistance">+</button>
+  <button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
   <button popovertarget="rides">Rides</button></div>
 <div id="rides" popover><strong>Public rides</strong>
   <small>Pick one to join it, or type /ride and a name in the chat for a ride of your own. Esc rides alone.</small><ol id="listed"></ol></div>
@@ -1203,6 +1211,19 @@ feeling.value = named(MOODS, localStorage.kickrMood, "Neutral");
   rider.mood = localStorage.kickrMood = feeling.value;
   e?.target.blur();
 })();
+const pad = $("pad"), side = $("side"); // − and + on the screen, for a trainer without a Click; kept for the next ride
+pad.checked = localStorage.kickrPads !== "off";
+side.value = ["left", "right"].includes(localStorage.kickrPadSide) ? localStorage.kickrPadSide : "split";
+(pad.onchange = side.onchange = (e) => {
+  localStorage.kickrPads = pad.checked ? "on" : "off";
+  localStorage.kickrPadSide = $("bar").dataset.side = side.value;
+  $("easier").hidden = $("harder").hidden = !pad.checked;
+  e?.target.blur();
+})();
+$("easier").onclick = $("harder").onclick = (e) => {
+  shift(e.target.id === "harder" ? 1 : -1);
+  e.target.blur(); // or Space would shift again
+};
 // WASD: A / D steer between the road edges; W / S change speed while there is no trainer to set it.
 const keys = new Set();
 addEventListener("keydown", (e) => e.target.tagName === "INPUT" || keys.add(e.code)); // typing a name or a chat line is not steering
@@ -1365,7 +1386,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.25-alpha"; // bump with every change to main
+const VERSION = "0.26-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
