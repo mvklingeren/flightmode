@@ -176,14 +176,14 @@ scene.background = new THREE.Color(HAZE);
 // Gone where the ground sheet ends. From the mountain the valley is far below, so there the land is laid, and seen, further.
 scene.fog = MOUNTAIN ? new THREE.Fog(HAZE, 300, 1400) : new THREE.Fog(HAZE, 120, 800);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 2000);
-camera.position.set(0, 2.7, 3.4); // straight behind the rider, looking down over the helmet
+camera.position.set(0, 2.2, 3.4); // straight behind the rider, looking over the helmet
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.append(renderer.domElement);
 // Drag to turn the camera around the rider, scroll or pinch to zoom.
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.9, 0); // aim over the helmet: the horizon sits 27 % down the screen (1.7 put it at 22 %)
+controls.target.set(0, 1.8, 0); // a shallow tilt, 7°: the horizon sits 39 % down the screen (2.7 over 1.9, 13°, put it at 27 %)
 controls.enablePan = false; // the rider stays centered
 controls.minDistance = 2;
 controls.maxDistance = 12;
