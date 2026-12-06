@@ -964,6 +964,11 @@ ground.material.onBeforeCompile = (shader) => {
       float det = dot(sx, r1);
       normal = normalize((abs(det) + 1e-12) * normal - sign(det) * (dFdx(lift) * r1 + dFdy(lift) * r2));`);
 };
+// What grows and lies where goes by height, set for a pass about 300 m high. A route that climbs higher has its heights
+// scaled, so farmland, pines, scrub, rock and snow follow one another all the way up to its top.
+let climbed = 0;
+const ALT = ROUTE ? Math.min(1, 300 / Math.max(...ROUTE.road.map(([metres, grade]) => (climbed += (metres * grade) / 100)))) : 1;
+console.assert(ALT > 0 && ALT <= 1, "scenery height self-check");
 function lay(row) {
   const at = ground.geometry.attributes.position, tone = ground.geometry.attributes.color, road = ground.geometry.attributes.road;
   const base = Math.round(dist(row * CELL) / SECTION) * SECTION;
@@ -984,9 +989,10 @@ function lay(row) {
       else if (MOUNTAIN ? Math.abs(x) < 210 : k < 13) TONE.set(wood(s, o) ? 0x3f7a35 : CROPS[crop(s, o, k > 8)]); // woodland floor, or the near or far field
       else TONE.lerpColors(GRASS, ROCK, ramp(y - roadY(s), 60, 130)); // hillside, bare higher up
       if (MOUNTAIN && k) { // farmland gives way to scrub, then rock, with snow lying in patches near the top
-        HIGH.lerpColors(SCRUB, ROCK, ramp(y, 150, 260));
-        HIGH.lerp(SNOW, ramp((1 - ramp(Math.abs(x), 250, 500)) * Math.sin(x / 41 + 2 * Math.sin(s / 53)) * Math.sin(s / 29 + x / 67) - 1.05 + 1.3 * ramp(y, 170, 330), 0, 0.25));
-        TONE.lerp(HIGH, ramp(y, 40, 150));
+        const h = y * ALT;
+        HIGH.lerpColors(SCRUB, ROCK, ramp(h, 150, 260));
+        HIGH.lerp(SNOW, ramp((1 - ramp(Math.abs(x), 250, 500)) * Math.sin(x / 41 + 2 * Math.sin(s / 53)) * Math.sin(s / 29 + x / 67) - 1.05 + 1.3 * ramp(h, 170, 330), 0, 0.25));
+        TONE.lerp(HIGH, ramp(h, 40, 150));
       }
       if (k > 2) TONE.multiplyScalar(0.93 + 0.14 * (MOUNTAIN && k > 4 ? 0.5 + 0.5 * Math.sin(x / 31 + 2 * Math.sin(s / 23)) * Math.sin(s / 17 + x / 47) : hash(s / 2, c))); // fixed lines are too far apart for speckle
       tone.setXYZ(i, TONE.r, TONE.g, TONE.b);
@@ -1033,7 +1039,7 @@ function scatter(geo, span, per, rule, wild = false) {
       if (!o || (!o.water && wet(o.s, o.off))) continue;
       spot(o.s, o.off, o.lift);
       // On the mountain farmland thins out with height (`wild` things do not), and nothing stands on a leg above or below.
-      if (MOUNTAIN && ((!wild && rnd(g, j, 99) > 1 - ramp(P.y, 30, 110)) || !clear(P.x, -P.z, Math.min(Math.abs(o.off) - 0.5, 10)))) continue;
+      if (MOUNTAIN && ((!wild && rnd(g, j, 99) > 1 - ramp(P.y * ALT, 30, 110)) || !clear(P.x, -P.z, Math.min(Math.abs(o.off) - 0.5, 10)))) continue;
       S.setScalar(o.scale ?? 1);
       S.y *= o.tall ?? 1;
       if (o.aim) {
@@ -1209,7 +1215,7 @@ if (MOUNTAIN) {
   const grow = (geo, per, k, share, style) => scatter(geo, 10, per, (g, j) => {
     const s = (g + rnd(g, j, k)) * 10, side = rnd(g, j, k + 1) < 0.5 ? -1 : 1, o = style(rnd(g, j, k + 5));
     const off = side * (HALF + 1 + 1.5 * o.scale + (rnd(g, j, k + 2) ** 2 * 800) / Math.hypot(1, roadDX(s))); // clear of the tarmac, however big
-    return rnd(g, j, k + 3) < share(spot(s, off).y) && { s, off, yaw: rnd(g, j, k + 4) * 6.28, ...o };
+    return rnd(g, j, k + 3) < share(spot(s, off).y * ALT) && { s, off, yaw: rnd(g, j, k + 4) * 6.28, ...o };
   }, true);
   grow(pine, 14, 100, (y) => 0.7 * ramp(y, 20, 70) * (1 - ramp(y, 160, 240)), (n) => ({ scale: 0.6 + n * 0.7, tint: [0.6, 0.72 + n * 0.1, 0.6] }));
   grow(bush, 16, 110, (y) => ramp(y, 40, 110) * (1 - ramp(y, 230, 300)), (n) => ({ scale: 0.3 + n * 0.6, tint: [1.5, 1 + n * 0.2, 0.7] }));
@@ -1531,7 +1537,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.28-alpha"; // bump with every change to main
+const VERSION = "0.29-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
