@@ -48,6 +48,6 @@ python3 -m http.server 8777
 
 Then open http://localhost:8777/ in Chrome or Edge. Web Bluetooth needs https or localhost, so opening the file directly will not connect a trainer.
 
-- Address options: `?ride=<id>` joins a game, `name=<name>` sets the rider's name, `scenery=mountain` picks the mountain pass, `#generic` picks the generic bike (the aero bike is the default).
+- Address options: `?ride=<id>` joins a game, `name=<name>` sets the rider's name, `scenery=mountain` picks the mountain pass, `turn=<user>:<password>@turn.example.org:3478` adds a TURN server for riders whose routers allow no direct link, `ice=https://turn.example.org/servers` fetches a JSON list of such servers, `#generic` picks the generic bike (the aero bike is the default).
 - The page checks itself with `console.assert`; a failed check prints to the browser console.
 - `VERSION` in `index.html` is the first line in the chat. Bump it with every change to `main`.
