@@ -41,7 +41,14 @@
   #settings select, #name { box-sizing: border-box; width: 10em; } /* one width, so they line up */
   #lobby { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; width: max-content; max-width: 90vw;
            gap: 10px; padding: 14px 28px; border-radius: 14px; background: rgb(15 23 42 / .8); color: #fff; font-size: 20px; text-align: center; }
-  #lobby[hidden], #count:empty { display: none; }
+  #lobby[hidden], #count:empty, #won:empty, #placed:empty { display: none; }
+  #won { font-size: 40px; font-weight: 700; color: #fde047; animation: pop .7s cubic-bezier(.2, 1.7, .4, 1); } /* it pops in each time the card shows it */
+  #won::before { content: "\1F3C6"; display: inline-block; margin-right: .3em; animation: bob .9s ease-in-out infinite alternate; }
+  @keyframes pop { from { transform: scale(.2); opacity: 0; } }
+  @keyframes bob { from { transform: translateY(3px) rotate(-10deg); } to { transform: translateY(-5px) rotate(10deg); } }
+  .confetti { position: fixed; top: -24px; width: 9px; height: 15px; pointer-events: none; animation: fall linear forwards; }
+  @keyframes fall { to { transform: translate(var(--drift), 105vh) rotate(var(--spin)); } }
+  @media (prefers-reduced-motion: reduce) { #won, #won::before { animation: none; } }
   #count { font-size: 128px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   #lobby button { background: #fff; color: #0f172a; }
   #chat { position: fixed; left: 16px; bottom: 88px; width: min(320px, 30vw); box-sizing: border-box; padding: 10px 14px;
@@ -81,7 +88,7 @@
   <small>In real life, always wear a helmet.</small>
   <label>Name <input id="name" placeholder="Your name" maxlength="20"></label></div>
 <ol id="riders" hidden></ol>
-<div id="lobby" hidden><span id="count"></span><span id="wait" role="status"></span>
+<div id="lobby" hidden><strong id="won" role="status"></strong><span id="placed"></span><span id="count"></span><span id="wait" role="status"></span>
   <span id="starter" hidden><select id="lead" aria-label="Countdown"><option value="10">10 s<option value="20">20 s<option value="30">30 s
     <option value="60">60 s<option value="120">2 min<option value="180">3 min<option value="240">4 min<option value="300">5 min</select>
     <button id="start">Start countdown</button></span>
@@ -1597,6 +1604,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
   });
   const list = $("riders"); // Tab shows or hides who is in the ride
   let was; // waiting, when last looked: the list opens by itself at the start and closes when the ride begins
+  let front, myself; // the front rider of the ride so far, and this rider's metres and place in it
   addEventListener("keydown", (e) => {
     if (e.code !== "Tab") return;
     e.preventDefault(); // or Tab would walk the buttons instead
@@ -1615,11 +1623,30 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
       : boss ? `Waiting for the admin to start. ${n} at the start.` : `Joining ride ${ride}...`;
     $("starter").hidden = !mine || counting || !!listed; // in a listed ride the admin only keeps the directory
     $("override").hidden = !mine || !counting;
-    if (was !== waiting) list.hidden = !(was = waiting);
-    if (list.hidden) return;
     // Front rider first; the gap is metres of road ahead of (+) or behind (-) this rider.
     const rows = [{ name: me.value, p: gone, kmh: waiting ? 0 : live.speed, self: true },
       ...[...others.values()].map((o) => ({ name: o.name, p: o.p, kmh: Math.abs(o.v) * stretch(o.s) * 3.6 }))].sort((a, b) => b.p - a.p);
+    // A listed ride is over: who won it, shown over the countdown to the next one. The front rider is kept while riding,
+    // the furthest so far, since at the finish each page puts its own rider back to 0, one with a fast clock a little early.
+    // shortcut: the front rider of those this page hears, so in a ride of more than about 17 the winner may be out of sight; ask the admin for the front rider if rides get that big
+    if (!waiting) {
+      myself = { p: gone, place };
+      if (!(front?.p > rows[0].p)) front = rows[0];
+    } else if (was === false && front) {
+      const km = (p) => `${(p / 1000).toFixed(1)} km`;
+      $("won").textContent = `${front.self ? "You" : front.name || "Rider"} won · ${km(front.p)}`;
+      $("placed").textContent = front.self ? "" : `You: place ${Math.max(2, myself.place)} of ${Math.max(2, n)} · ${km(myself.p)}`; // someone else won, so second at best
+      front = null;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) for (let i = 0; i < 150; i++) { // confetti, for 8 s
+        const bit = document.createElement("i"), r = Math.random;
+        bit.className = "confetti";
+        bit.style.cssText = `left: ${r() * 100}vw; background: hsl(${r() * 360} 90% 60%); --drift: ${r() * 30 - 15}vw; --spin: ${r() * 1800 - 900}deg; animation-duration: ${2.5 + r() * 2.5}s; animation-delay: ${r() * 3}s`;
+        bit.onanimationend = () => bit.remove();
+        document.body.append(bit);
+      }
+    }
+    if (was !== waiting) list.hidden = !(was = waiting);
+    if (list.hidden) return;
     list.start = Math.max(1, place - rows.findIndex((row) => row.self)); // numbered by place in the whole ride, not just the riders shown
     list.replaceChildren(...rows.map(({ name, p, kmh, self }) => {
       const li = document.createElement("li"), gap = Math.round(p - gone);
