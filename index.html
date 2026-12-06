@@ -72,6 +72,7 @@
   #rides small { display: block; opacity: .75; }
   #rides ol { margin: 10px 0 0; padding: 0; list-style: none; columns: 22em; column-gap: 28px; white-space: nowrap; } /* as many columns as fit, each wide enough for a row */
   #rides a { color: inherit; font-weight: 600; }
+  #rides button { margin-top: 12px; background: #fff; color: #0f172a; }
 </style>
 <div id="hud"><dl>
   <div><dt>Power</dt><dd id="power">0</dd></div>
@@ -111,7 +112,7 @@
   <button id="connect">Connect trainer</button><button id="meter">Connect power meter</button><button id="click">Connect Click</button>
   <button popovertarget="rides">Rides</button></div>
 <div id="rides" popover><strong>Public rides</strong>
-  <small>Pick one to join it, or type /ride and a name in the chat for a ride of your own. Esc rides alone.</small><ol id="listed"></ol></div>
+  <small>Pick one to join it, or type /ride and a name in the chat for a ride of your own. Esc rides alone.</small><ol id="listed"></ol><button id="more" hidden></button></div>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -1188,28 +1189,34 @@ const put = (thing, s, yaw = 0) => {
   const banner = (word) => { // 96 px a metre: checks at both ends, the brands on the left, the word over the right-hand lane
     const c = document.createElement("canvas"), g = c.getContext("2d"), w = 96 * WIDE, slot = (w / 2 - 84) / FLAGS.length;
     Object.assign(c, { width: w, height: 144 });
-    g.fillStyle = "#f8fafc";
-    g.fillRect(0, 0, w, 144);
-    g.fillStyle = "#0f172a";
-    for (const x of [0, 24, w - 48, w - 24]) for (let y = 0; y < 144; y += 24) if (((x + y) / 24) & 1) g.fillRect(x, y, 24, 24);
-    Object.assign(g, { textAlign: "center", textBaseline: "middle", font: "900 112px system-ui, sans-serif" });
-    g.fillText(word, w * (0.5 + HALF / 2 / WIDE), 78, 96 * HALF - 60);
-    g.font = "700 48px system-ui, sans-serif";
-    FLAGS.forEach(([name, ink, cloth], k) => {
-      g.fillStyle = cloth;
-      g.fillRect(72 + k * slot, 30, slot - 12, 84);
-      g.fillStyle = ink;
-      g.fillText(name, 66 + (k + 0.5) * slot, 74, slot - 32);
-    });
     const map = Object.assign(new THREE.CanvasTexture(c), { colorSpace: THREE.SRGBColorSpace });
+    const draw = (n) => { // n: riders in the ride, said under the word; 0 riding alone
+      g.fillStyle = "#f8fafc";
+      g.fillRect(0, 0, w, 144);
+      g.fillStyle = "#0f172a";
+      for (const x of [0, 24, w - 48, w - 24]) for (let y = 0; y < 144; y += 24) if (((x + y) / 24) & 1) g.fillRect(x, y, 24, 24);
+      Object.assign(g, { textAlign: "center", textBaseline: "middle", font: `900 ${n ? 92 : 112}px system-ui, sans-serif` });
+      g.fillText(word, w * (0.5 + HALF / 2 / WIDE), n ? 58 : 78, 96 * HALF - 60);
+      g.font = "700 48px system-ui, sans-serif";
+      if (n) g.fillText(`${n} rider${n === 1 ? "" : "s"}`, w * (0.5 + HALF / 2 / WIDE), 116, 96 * HALF - 60);
+      FLAGS.forEach(([name, ink, cloth], k) => {
+        g.fillStyle = cloth;
+        g.fillRect(72 + k * slot, 30, slot - 12, 84);
+        g.fillStyle = ink;
+        g.fillText(name, 66 + (k + 0.5) * slot, 74, slot - 32);
+      });
+      map.needsUpdate = true;
+    };
+    draw(0);
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(WIDE, 1.55).translate(0, 5.325, 0.16),
       new THREE.MeshStandardMaterial({ map, roughness: 0.9, emissive: 0x666666, emissiveMap: map })); // lit from behind, like the flags
     frame.add(sign);
-    return sign;
+    return Object.assign(sign, { draw });
   };
   const start = banner("START"), finish = banner("FINISH");
-  let shown;
+  let shown, told = 0;
   fills.push(() => { // a line stays until it is 50 m behind the rider
+    if (riding !== told) [start, finish].forEach((sign) => sign.draw((told = riding)));
     const n = laps(ridden - 50);
     if (n === shown) return;
     put(frame, line((shown = n)));
@@ -1484,6 +1491,33 @@ const usable = (servers) => { // would the browser take these ICE servers? They 
   try { new RTCPeerConnection({ iceServers: servers }).close(); return true; } catch { return false; }
 };
 console.assert("rider:a:b@turn.example.org:3478".match(TURN).slice(1).join("|") === "rider|a:b|turn.example.org:3478" && !TURN.test("turn.example.org:3478"), "turn self-check");
+const ice = query.get("ice"), own = [query.get("turn"), localStorage.kickrTurn].map((t) => turnServer(t?.match(TURN))).filter(Boolean);
+// Trystero and the TURN servers, fetched once, when a ride or the Rides list first needs them: join(password, room).
+let net;
+const linked = () => (net ??= Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm"), // a list that does not come within 5 s is done without
+  /^https:/.test(ice) ? fetch(ice, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => []) : []]).then(([{ joinRoom, scale }, fetched]) => {
+  let turnConfig = [...(Array.isArray(fetched) ? fetched : []), ...own];
+  if (!usable(turnConfig)) turnConfig = []; // one the browser refuses must not stop the ride
+  const n = turnConfig.length; // said in the chat, as a phone has no console to tell why riders do not link
+  if (ice || own.length) show("Flightmode", n ? `riding with ${n} TURN server${n === 1 ? "" : "s"}` : "no usable TURN server, riding without");
+  const relay = query.get("relay");
+  return (password, name) => joinRoom({ appId: "kickr-ride", password, use: [scale()], identity: "none", // a new rider per tab, nothing stored
+    ...(relay && { relayConfig: { urls: [relay] } }), ...(turnConfig.length && { turnConfig }) }, name);
+}));
+// The lobby: one room for the whole site, where the admin of each public ride says every 10 s how many ride it, so the
+// Rides list can show that. A page joins it only to listen, when its list opens, or to tell, when it keeps a public ride's directory.
+// shortcut: a count is taken on trust, like a rider's name; nothing worse than a wrong number or a ride listed that is not busy follows
+const heard = new Map(); // public ride's name -> { n, at }, as its admin last said
+let lobby;
+const lobbied = () => (lobby ??= linked().then((join) => {
+  const count = join("lobby", "lobby").makeAction("count");
+  count.onMessage((m) => {
+    if (RIDES.some((r) => r.name === m?.ride) && Number.isInteger(m.n) && m.n > 0 && m.n < 1e5) heard.set(m.ride, { n: m.n, at: Date.now() });
+  });
+  return count;
+}));
+const aboard = (name) => (Date.now() - heard.get(name)?.at < 25000 ? heard.get(name).n : 0); // riders in a public ride, as last heard; 0 when unheard for 25 s
+let riding = 0; // riders in this page's ride, said on the line's banner; 0 when riding alone
 const others = new Map(); // peer id -> { rider, name, tag, s, lane, to, toLane, p, v, cadence, angle, heard }; lane is metres right of the centre line
 // A game holds its riders at the start: waiting until this page's performance.now() reaches go, which the ride's admin sets.
 let waiting = !!ride, go;
@@ -1519,7 +1553,8 @@ const address = (name, pass) => {
   pass ? to.set("key", pass) : to.delete("key");
   return `?${to}`;
 };
-{ // The Rides button's list: every public ride and when it starts, the next one to start first.
+{ // The Rides button's list: the FIRST public rides to start, the next one first, any BUSY one too, and the rest under "Show all".
+  const FIRST = 25, BUSY = 10, more = $("more");
   const rows = RIDES.map((r) => {
     const li = document.createElement("li"), a = document.createElement("a");
     a.textContent = r.name;
@@ -1529,15 +1564,26 @@ const address = (name, pass) => {
   });
   const tick = () => {
     for (const row of rows) {
-      const [wait, , next] = clock(row.r.minutes, Date.now());
+      const [wait, , next] = clock(row.r.minutes, Date.now()), n = aboard(row.r.name);
       row.next = next;
-      row.li.lastChild.data = ` · ${wait ? "starts in" : "riding, again in"} ${countdown(next)}`;
+      row.li.lastChild.data = `${n ? ` · ${n} rider${n === 1 ? "" : "s"}` : ""} · ${wait ? "starts in" : "riding, again in"} ${countdown(next)}`;
     }
+    // a busy ride heard of since the list opened goes at the end, so no row moves under a click
+    $("listed").append(...rows.filter((row) => !row.li.isConnected && aboard(row.r.name) >= BUSY).map((row) => row.li));
+    more.hidden = rows.every((row) => row.li.isConnected);
   };
   $("rides").ontoggle = (e) => {
     if (e.newState !== "open") return;
-    tick();
-    $("listed").replaceChildren(...rows.sort((a, b) => a.next - b.next).map((row) => row.li)); // sorted when opened, so no row moves under a click
+    lobbied(); // to hear how many ride each
+    tick(); // for when each starts next
+    rows.sort((a, b) => a.next - b.next); // sorted when opened, so no row moves under a click
+    $("listed").replaceChildren(...rows.slice(0, FIRST).map((row) => row.li));
+    tick(); // adds the busy ones
+  };
+  more.textContent = `Show all ${RIDES.length}`;
+  more.onclick = () => {
+    $("listed").append(...rows.filter((row) => !row.li.isConnected).map((row) => row.li));
+    more.hidden = true;
   };
   setInterval(() => $("rides").matches(":popover-open") && tick(), 1000);
   if (!ride && RIDES.length) $("rides").showPopover(); // opened without a ride: the list is the first thing shown
@@ -1623,7 +1669,7 @@ console.assert(tidy("  <b>hi</b> ") === "<b>hi</b>" && tidy("x".repeat(51)).leng
   console.assert(pause(t.slice(1), 9500) === 0 && pause([...t], 59999) === 1 && pause(t, 60000) === 0 && t.length === 9, "pause self-check");
 }
 // The chat panel: open from the start, solo or in a ride. Lines are shown as text, newest at the bottom.
-const VERSION = "0.33-alpha"; // bump with every change to main
+const VERSION = "0.34-alpha"; // bump with every change to main
 const chat = $("chat"), lines = $("lines"), field = $("say");
 const show = (name, text) => {
   const li = document.createElement("li"), b = document.createElement("b");
@@ -1708,20 +1754,12 @@ addEventListener("keydown", (e) => {
 // rider is the admin and keeps the directory: every ASK ms each rider tells the admin where they are and hears back
 // which riders are around them, SHOWN at most. Positions go to those riders only, so a rider's work does not grow with the ride.
 const SHOWN = 32, ASK = 2000; // other riders drawn at most (an even number); ms between questions to the admin
-const ice = query.get("ice"), own = [query.get("turn"), localStorage.kickrTurn].map((t) => turnServer(t?.match(TURN))).filter(Boolean);
-if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm"), // a list that does not come within 5 s is done without
-  /^https:/.test(ice) ? fetch(ice, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => []) : []]).then(([{ joinRoom, scale }, fetched]) => {
-  let turnConfig = [...(Array.isArray(fetched) ? fetched : []), ...own];
-  if (!usable(turnConfig)) turnConfig = []; // one the browser refuses must not stop the ride
-  const n = turnConfig.length; // said in the chat, as a phone has no console to tell why riders do not link
-  if (ice || own.length) show("Flightmode", n ? `riding with ${n} TURN server${n === 1 ? "" : "s"}` : "no usable TURN server, riding without");
+if (ride) linked().then((join) => {
   // Riders whose page has another route, or talks another way, get another room, so nobody is drawn on a road that is not there.
   const route = [...JSON.stringify([...(MOUNTAIN ? [CLIMB, ROUTE] : [BENDS, HILLS]), "one-way"])].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0).toString(36);
-  const relay = query.get("relay");
   // The ride's password is part of the key its riders find each other with, so nobody without it can link up with them,
   // whatever their page does. Nobody keeps it: the first one in sets it, and a ride of the same name without it is another ride.
-  const room = joinRoom({ appId: "kickr-ride", password: key ? `${ride} ${key}` : ride, use: [scale()], identity: "none", // a new rider per tab, nothing stored
-    ...(relay && { relayConfig: { urls: [relay] } }), ...(turnConfig.length && { turnConfig }) }, `${ride}-${route}`);
+  const room = join(key ? `${ride} ${key}` : ride, `${ride}-${route}`);
   let knocked = false; // said once, and only to a rider who is alone: the one kept out, or the first one in hearing a knock
   room.onError((err) => {
     if (err.code !== "decrypt-failed" || knocked || Object.keys(room.getPeers()).length) return;
@@ -1821,6 +1859,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
       told(answer(self));
     } else if (boss) ask.request({ s: ridden, v: pace, p: gone }, { target: boss.id, timeoutMs: ASK }).then(told, () => {});
   }, ASK);
+  setInterval(() => mine && listed && lobbied().then((count) => count.send({ ride, n: total })), 10000); // for the Rides list
   here.onMessage((m, { peerId }) => {
     if (![m?.s, m?.lane, m?.p, m?.v, m?.cadence].every(Number.isFinite) || far(m.p)) return; // not heard: 5 s of that and they are gone from this page
     let o = others.get(peerId);
@@ -1874,6 +1913,7 @@ if (ride) Promise.all([import("https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm
     if (!near.length) here.send(state);
     else if (to.length) here.send(state, { target: to }).catch(() => {}); // one of them may just have left
     const n = Math.max(total, others.size + 1), counting = start !== undefined;
+    riding = n;
     $("room").textContent = `Ride ${ride}${key ? " (password)" : ""}: ${n} ${waiting ? "at the start" : "riding"}${
       listed ? (waiting ? "" : ` · ${countdown(clock(listed.minutes, Date.now())[1])} to go`) : mine ? " · you are the admin" : ""} · Tab lists them`;
     $("wait").textContent = listed ? `until a ride of ${listed.minutes} min starts by itself. ${n} at the start.` : counting ? "until the start" : mine ? `You are the admin: start the countdown when everyone is here. ${n} at the start.`

@@ -4,7 +4,7 @@ Notes for AI agents working in this repo.
 
 ## What this is
 
-Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`) the three sounds in `sounds/`, the sky photo in `sky/`, `rides.json`, the public rides under the Rides button (`name`, `minutes`, and `scenery` for the mountain or a route), and `routes.json`, the designed routes. A listed ride has no admin: every page starts and restarts it by the clock (`clock()`), so only a commit to `rides.json` changes one.
+Flightmode is a one-file indoor cycling page: `index.html`. It uses three.js from a CDN and has no build step. The only asset files are the riders in `riders/` (`m1`–`m6`, `f1`–`f8`) the three sounds in `sounds/`, the sky photo in `sky/`, `rides.json`, the public rides under the Rides button (`name`, `minutes`, and `scenery` for the mountain or a route), and `routes.json`, the designed routes. A listed ride has no admin: every page starts and restarts it by the clock (`clock()`), so only a commit to `rides.json` changes one. The Rides list shows the 25 that start next, any with 10 riders or more, and the rest under "Show all"; the counts come from the lobby, one shared room where each public ride's admin says every 10 s how many ride it.
 
 ## Riders
 
